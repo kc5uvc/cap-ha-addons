@@ -1506,6 +1506,11 @@
       const t = String(door.door_type || "").toUpperCase();
       return `<span class="badge ha">${t === "ZIGBEE" ? "Zigbee" : "Z-Wave"}</span>`;
     })();
+    const bat = st.battery_pct != null && st.battery_pct !== "" ? Number(st.battery_pct) : null;
+    const batBadge =
+      lock && Number.isFinite(bat)
+        ? `<span class="badge ${bat <= 20 ? "yellow" : "ha"}">${Math.round(bat)}%</span>`
+        : "";
     return [
       lock && vis.unlocked ? `<span class="badge yellow contact">Unlocked</span>` : "",
       lock && vis.hasContact && vis.contactOpen
@@ -1514,12 +1519,14 @@
       !lock && vis.open ? `<span class="badge yellow contact">Open</span>` : "",
       !cover && !lock && st.door_forced ? `<span class="badge red">Forced</span>` : "",
       !cover && !lock && st.door_stuck ? `<span class="badge red">Stuck</span>` : "",
+      lock && st.lock_jammed ? `<span class="badge red">Jammed</span>` : "",
       st.deny_all ? `<span class="badge red">Deny all</span>` : "",
       lock && st.usercode_sync_stale ? `<span class="badge yellow">PIN sync</span>` : "",
       summary.badge === "unknown" ? `<span class="badge red">Unknown tag</span>` : "",
       summary.badge === "denied" ? `<span class="badge yellow">Denied</span>` : "",
       cover ? `<span class="badge ha">HA</span>` : "",
       lockBadge,
+      batBadge,
       !cover && !lock && st.virtual ? `<span class="badge virtual">Virtual</span>` : "",
     ].join("");
   }
@@ -1928,6 +1935,12 @@
             line += ` · ${sync.missing_wrap} need re-enter`;
           }
         }
+        if (st.battery_pct != null && st.battery_pct !== "") {
+          line += ` · ${Math.round(Number(st.battery_pct))}%`;
+        }
+        if (st.lock_jammed) {
+          line += " · Jammed";
+        }
         els.popSub.textContent = line;
       } else {
         const online = st.online !== false ? "Online" : "Offline";
@@ -2207,6 +2220,12 @@
               ha_contact_state: prev.ha_contact_state,
               usercode_sync_stale: prev.usercode_sync_stale,
               usercode_sync: prev.usercode_sync,
+              battery_pct:
+                p.status.battery_pct != null ? p.status.battery_pct : prev.battery_pct,
+              lock_jammed:
+                p.status.lock_jammed != null
+                  ? p.status.lock_jammed
+                  : prev.lock_jammed,
               online: prev.online,
               contact_open: prev.contact_open,
               unlocked: prev.unlocked,

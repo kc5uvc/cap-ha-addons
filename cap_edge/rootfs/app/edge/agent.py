@@ -650,6 +650,55 @@ def main() -> int:
     )
     ha_api.command = command
 
+    # Z-Wave battery / jam / keypad notifications (HA WebSocket + REST poll).
+    lock_telemetry = None
+    try:
+        from edge.ha.lock_telemetry import LockTelemetryService
+        from edge.ha.ws_events import HaEventSubscriber
+
+        lock_telemetry = LockTelemetryService(
+            data_dir=state.data_dir,
+            replica_conn=state.conn,
+            runtime=state.runtime,
+            hub=state.hub,
+            event_enqueue=enqueue_access_event,
+            record_access=command.record_access_for_command,
+            get_meta=state.get,
+            log=lambda m: print(m, flush=True),
+        )
+
+        def _on_ha_event(et: str, data: dict):
+            try:
+                lock_telemetry.handle_ha_event(et, data)
+            except Exception as exc:
+                print(f"[lock-telemetry] event error: {exc}", file=sys.stderr)
+
+        def _ha_cfg_loader():
+            from edge.ha.config import load_ha_config
+
+            return load_ha_config(state.data_dir)
+
+        ha_events = HaEventSubscriber(
+            _ha_cfg_loader, _on_ha_event, log=lambda m: print(m, flush=True)
+        )
+        ha_events.start()
+
+        def _lock_telemetry_poll_loop():
+            while True:
+                try:
+                    lock_telemetry.poll_once()
+                except Exception as exc:
+                    print(f"[lock-telemetry] poll error: {exc}", file=sys.stderr)
+                time.sleep(120.0)
+
+        threading.Thread(
+            target=_lock_telemetry_poll_loop,
+            name="lock-telemetry-poll",
+            daemon=True,
+        ).start()
+    except Exception as exc:
+        print(f"[lock-telemetry] init skipped: {exc}", file=sys.stderr)
+
     def handle_check_access(data: dict):
         pepper = state.pepper_bytes()
         if not pepper:

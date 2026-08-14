@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS users (
     effective_date TEXT,
     expiration_date TEXT,
     is_super_admin INTEGER,
-    has_picture INTEGER
+    has_picture INTEGER,
+    ha_user_id TEXT
 );
 CREATE TABLE IF NOT EXISTS user_site_access (
     user_id INTEGER,
@@ -321,8 +322,9 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
             INSERT INTO users(
                 user_id, customer_id, first_name, last_name, name, username,
                 password_hash, is_active, status_flag, primary_site_id,
-                effective_date, expiration_date, is_super_admin, has_picture
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                effective_date, expiration_date, is_super_admin, has_picture,
+                ha_user_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 u.get("user_id"),
@@ -343,6 +345,8 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 # Site replica must not elevate platform SA on the Pi.
                 0,
                 1 if u.get("has_picture") in (1, True, "1") else 0,
+                (str(u.get("ha_user_id")).strip() if u.get("ha_user_id") else None)
+                or None,
             ),
         )
     for r in payload.get("user_site_access") or []:

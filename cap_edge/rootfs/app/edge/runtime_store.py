@@ -81,6 +81,22 @@ class RuntimeStore:
             self.conn.execute(
                 "ALTER TABLE door_runtime ADD COLUMN stuck_fired INTEGER NOT NULL DEFAULT 0"
             )
+        if "battery_pct" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN battery_pct REAL"
+            )
+        if "lock_jammed" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN lock_jammed INTEGER NOT NULL DEFAULT 0"
+            )
+        if "ha_battery_entity_id" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN ha_battery_entity_id TEXT"
+            )
+        if "ha_jam_entity_id" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN ha_jam_entity_id TEXT"
+            )
 
     def seed_from_replica(self, replica_conn: sqlite3.Connection) -> int:
         """Ensure a runtime row exists for every replica door. Returns count seeded/kept."""
@@ -545,6 +561,59 @@ class RuntimeStore:
             ).fetchone()
         return bool(row and row["deny_all"])
 
+    def set_lock_telemetry(
+        self,
+        door_id: str,
+        *,
+        battery_pct=None,
+        lock_jammed=None,
+        battery_entity_id=None,
+        jam_entity_id=None,
+    ) -> Optional[Dict[str, Any]]:
+        """Persist Z-Wave aux telemetry (battery / jammed). None args leave prior value."""
+        door_id = str(door_id)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO door_runtime(door_id, online, contact_open, virtual)
+                VALUES(?, 1, 0, 0)
+                """,
+                (door_id,),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM door_runtime WHERE door_id = ?", (door_id,)
+            ).fetchone()
+            if not row:
+                return None
+            sets = []
+            vals = []
+            if battery_pct is not None:
+                try:
+                    sets.append("battery_pct = ?")
+                    vals.append(float(battery_pct))
+                except (TypeError, ValueError):
+                    pass
+            if lock_jammed is not None:
+                sets.append("lock_jammed = ?")
+                vals.append(1 if lock_jammed else 0)
+            if battery_entity_id is not None:
+                sets.append("ha_battery_entity_id = ?")
+                vals.append(str(battery_entity_id)[:128] or None)
+            if jam_entity_id is not None:
+                sets.append("ha_jam_entity_id = ?")
+                vals.append(str(jam_entity_id)[:128] or None)
+            if sets:
+                vals.append(door_id)
+                self.conn.execute(
+                    f"UPDATE door_runtime SET {', '.join(sets)} WHERE door_id = ?",
+                    vals,
+                )
+                self.conn.commit()
+            row = self.conn.execute(
+                "SELECT * FROM door_runtime WHERE door_id = ?", (door_id,)
+            ).fetchone()
+        return self._row_to_status(row, time.time()) if row else None
+
     def _row_to_status(self, row: sqlite3.Row, now: float) -> Dict[str, Any]:
         unlock_until = row["unlock_until"]
         held = bool(row["held_unlocked"]) if "held_unlocked" in row.keys() else False
@@ -557,6 +626,13 @@ class RuntimeStore:
         pending_forced = False
         if "forced_pending_at" in keys and row["forced_pending_at"] is not None:
             pending_forced = True
+        battery_pct = None
+        if "battery_pct" in keys and row["battery_pct"] is not None:
+            try:
+                battery_pct = float(row["battery_pct"])
+            except (TypeError, ValueError):
+                battery_pct = None
+        jammed = bool(row["lock_jammed"]) if "lock_jammed" in keys else False
         return {
             "door_id": row["door_id"],
             "online": bool(row["online"]),
@@ -572,4 +648,6 @@ class RuntimeStore:
             "virtual": bool(row["virtual"]),
             "door_forced": forced or pending_forced,
             "door_stuck": stuck,
+            "battery_pct": battery_pct,
+            "lock_jammed": jammed,
         }
