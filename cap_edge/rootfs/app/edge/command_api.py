@@ -543,14 +543,108 @@ class CommandApi:
         if not item.get("is_lock"):
             return item
         try:
-            from edge.ha.usercode_sync import door_usercode_sync_stale
+            from edge.ha.usercode_sync import door_usercode_sync_info, load_edge_pepper
         except Exception:
             return item
-        stale = door_usercode_sync_stale(self.replica, item["door_id"])
+        pepper = load_edge_pepper(self.data_dir)
+        info = door_usercode_sync_info(
+            self.replica,
+            item["door_id"],
+            pepper=pepper,
+            data_dir=self.data_dir,
+        )
         st = dict(item.get("status") or {})
-        st["usercode_sync_stale"] = bool(stale)
+        st["usercode_sync_stale"] = bool(info.get("stale"))
+        st["usercode_sync"] = {
+            "desired": info.get("desired"),
+            "synced": info.get("synced"),
+            "failed": info.get("failed"),
+            "pending": info.get("pending"),
+            "missing_wrap": info.get("missing_wrap"),
+            "supported": info.get("supported"),
+            "ha_ready": info.get("ha_ready"),
+            "note": info.get("note"),
+        }
         item["status"] = st
         return item
+
+    def door_usercode_sync(
+        self, door_id: str
+    ) -> Tuple[Dict[str, Any], int]:
+        """Force Z-Wave usercode reconcile for one door (Command)."""
+        row = self.replica.execute(
+            """
+            SELECT door_id, name, door_type, ha_lock_entity_id, site_id, is_active, status_flag
+            FROM doors WHERE door_id = ?
+            """,
+            (door_id,),
+        ).fetchone()
+        if not row:
+            return {"error": "Door not found"}, 404
+        if (row["status_flag"] or "active") == "deleted" or not row["is_active"]:
+            return {"error": "Door inactive"}, 403
+        try:
+            from edge.ha.usercode_sync import (
+                door_usercode_sync_info,
+                load_edge_pepper,
+                reconcile_door_usercodes,
+            )
+            from edge.ha.locks import lock_entity_for_door
+        except Exception as e:
+            return {"error": f"Usercode sync unavailable: {e}"}, 500
+        if self.data_dir is None:
+            return {"error": "HA data dir missing"}, 500
+        pepper = load_edge_pepper(self.data_dir)
+        if not pepper:
+            return {
+                "error": "Credential pepper not on Edge yet — wait for phone-home",
+            }, 503
+        lock = ""
+        try:
+            lock = str(row["ha_lock_entity_id"] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            lock = ""
+        if not lock:
+            lock = lock_entity_for_door(self.replica, door_id)
+        if not lock.lower().startswith("lock."):
+            return {"error": "Door has no HA lock mapped"}, 400
+        door = {
+            "door_id": str(row["door_id"]),
+            "name": row["name"],
+            "door_type": str(row["door_type"] or "").upper(),
+            "ha_lock_entity_id": lock,
+            "site_id": row["site_id"],
+        }
+        summary = reconcile_door_usercodes(
+            self.replica, self.data_dir, door, pepper
+        )
+        info = door_usercode_sync_info(
+            self.replica,
+            door_id,
+            pepper=pepper,
+            data_dir=self.data_dir,
+        )
+        st = self.runtime.get_status(door_id) or {}
+        st = dict(st)
+        st["usercode_sync_stale"] = bool(info.get("stale"))
+        st["usercode_sync"] = {
+            "desired": info.get("desired"),
+            "synced": info.get("synced"),
+            "failed": info.get("failed"),
+            "pending": info.get("pending"),
+            "missing_wrap": info.get("missing_wrap"),
+            "supported": info.get("supported"),
+            "ha_ready": info.get("ha_ready"),
+            "note": info.get("note"),
+        }
+        self.hub.publish("door.status", {"door_id": door_id, "status": st})
+        return {
+            "ok": True,
+            "door_id": door_id,
+            "summary": summary,
+            "usercode_sync": st["usercode_sync"],
+            "status": st,
+        }, 200
 
     def door_status(self, door_id: str) -> Tuple[Dict[str, Any], int]:
         try:

@@ -891,6 +891,15 @@ def start_server(
                 self._send(status, resp)
                 return
 
+            if path.startswith("/api/doors/") and path.endswith("/usercode_sync"):
+                auth = self._require_right("command_interact")
+                if not auth:
+                    return
+                door_id = unquote(path[len("/api/doors/") : -len("/usercode_sync")])
+                resp, status = command_api.door_usercode_sync(door_id)
+                self._send(status, resp)
+                return
+
             if path.startswith("/api/doors/") and path.endswith("/telemetry"):
                 # Machine / edge_token (or session with interact)
                 auth = self._resolve_auth()

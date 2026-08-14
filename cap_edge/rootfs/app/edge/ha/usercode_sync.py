@@ -2,10 +2,11 @@
 
 Fresh codes only (pin_wrapped from cloud). Never logs plaintext PINs.
 Skips slot 1 (master) unless CAP later adds an explicit opt-in.
+
+HA REST awaits Z-Wave ACK — use a long client timeout so 3–10s sets succeed.
 """
 from __future__ import annotations
 
-import hashlib
 import sys
 import time
 from pathlib import Path
@@ -28,7 +29,19 @@ from edge.ha.locks import lock_entity_for_door
 
 # Slot 1 reserved for lock master / installer codes on most Z-Wave locks.
 _FIRST_USER_SLOT = 2
-_MAX_SLOT = 50
+_MAX_SLOT = 30  # Typical consumer Z-Wave locks; overflow surfaces as skipped_no_slot
+_HA_USERCODE_TIMEOUT_S = 45.0
+
+
+def load_edge_pepper(data_dir) -> Optional[bytes]:
+    if data_dir is None:
+        return None
+    path = Path(data_dir) / "credential_pepper"
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except Exception:
+        return None
+    return raw.encode("utf-8") if raw else None
 
 
 def _code_fp_from_pin(pin: str) -> str:
@@ -86,7 +99,7 @@ def _site_tz(conn, site_id) -> str:
 def _desired_pin_users(
     conn, door_id: str, site_tz: str, pepper: bytes
 ) -> Dict[int, Dict[str, Any]]:
-    """user_id -> {cred_hash, pin, code_fp} for in-window PIN holders."""
+    """user_id -> {cred_hash, pin, code_fp} for in-window PIN holders with wrap."""
     cur = SqliteParamCursor(conn)
     try:
         rows = conn.execute(
@@ -124,6 +137,42 @@ def _desired_pin_users(
             "code_fp": _code_fp_from_pin(pin),
         }
     return desired
+
+
+def _count_missing_wrap(conn, door_id: str, site_tz: str) -> int:
+    """In-window PIN users whose credential has no pin_wrapped (legacy / re-enter)."""
+    cur = SqliteParamCursor(conn)
+    try:
+        rows = conn.execute(
+            """
+            SELECT c.user_id, c.pin_wrapped
+            FROM credentials c
+            JOIN users u ON u.user_id = c.user_id
+            WHERE LOWER(COALESCE(c.cred_type, '')) = 'pin'
+              AND COALESCE(c.is_enabled, 1) = 1
+              AND COALESCE(u.is_active, 1) = 1
+              AND (u.status_flag IS NULL OR u.status_flag != 'deleted')
+            """
+        ).fetchall()
+    except Exception:
+        return 0
+    n = 0
+    seen: Set[int] = set()
+    for row in rows:
+        uid = int(row["user_id"])
+        if uid in seen:
+            continue
+        wrapped = str(row["pin_wrapped"] or "").strip()
+        if wrapped:
+            continue
+        granted, _reason, _trace = evaluate_door_access(
+            cur, uid, door_id, site_timezone=site_tz
+        )
+        if not granted:
+            continue
+        seen.add(uid)
+        n += 1
+    return n
 
 
 def _load_slots(conn, door_id: str) -> Dict[int, Dict[str, Any]]:
@@ -205,19 +254,105 @@ def _delete_slot(conn, door_id: str, user_id: int) -> None:
     conn.commit()
 
 
-def door_usercode_sync_stale(conn, door_id: str) -> bool:
+def door_usercode_sync_stale(conn, door_id: str, *, data_dir=None) -> bool:
+    pepper = load_edge_pepper(data_dir) if data_dir is not None else None
+    info = door_usercode_sync_info(
+        conn, door_id, pepper=pepper, data_dir=data_dir
+    )
+    return bool(info.get("stale"))
+
+
+def door_usercode_sync_info(
+    conn,
+    door_id: str,
+    *,
+    pepper: Optional[bytes] = None,
+    data_dir=None,
+) -> Dict[str, Any]:
+    """
+    Status for Command / force-sync UI. Never includes PIN plaintext.
+    When pepper is provided, desired/synced counts reflect live ACL window.
+    """
+    door_id = str(door_id)
+    info: Dict[str, Any] = {
+        "stale": False,
+        "desired": 0,
+        "synced": 0,
+        "failed": 0,
+        "missing_wrap": 0,
+        "slots_used": 0,
+        "ha_ready": False,
+        "supported": False,
+    }
+    entity = lock_entity_for_door(conn, door_id)
+    if not entity.lower().startswith("lock."):
+        return info
+    info["supported"] = True
+    info["ha_lock_entity_id"] = entity
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT last_sync_ok, last_error FROM door_lock_slots
+            WHERE door_id = ?
+            """,
+            (door_id,),
+        ).fetchall()
+    except Exception:
+        rows = []
+    failed = 0
+    synced = 0
+    for r in rows or []:
+        if int(r["last_sync_ok"] or 0) == 1:
+            synced += 1
+        else:
+            failed += 1
+    info["failed"] = failed
+    info["synced"] = synced
+    info["slots_used"] = synced + failed
+
+    if data_dir is not None:
+        try:
+            cfg = load_ha_config(data_dir)
+            info["ha_ready"] = bool(cfg.ready_for_api())
+        except Exception:
+            info["ha_ready"] = False
+
+    site_id = None
     try:
         row = conn.execute(
-            """
-            SELECT 1 AS bad FROM door_lock_slots
-            WHERE door_id = ? AND COALESCE(last_sync_ok, 0) = 0
-            LIMIT 1
-            """,
-            (str(door_id),),
+            "SELECT site_id, door_type FROM doors WHERE door_id = ?",
+            (door_id,),
         ).fetchone()
-        return bool(row)
+        if row:
+            site_id = row["site_id"]
+            dtype = str(row["door_type"] or "").upper()
+            # Zigbee keypad codes are not driven by zwave_js services.
+            if dtype == "ZIGBEE":
+                info["supported"] = False
+                info["note"] = "zigbee_usercode_not_supported"
     except Exception:
-        return False
+        pass
+
+    if pepper and info.get("supported"):
+        site_tz = _site_tz(conn, site_id)
+        desired = _desired_pin_users(conn, door_id, site_tz, pepper)
+        info["desired"] = len(desired)
+        info["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
+        current = _load_slots(conn, door_id)
+        pending = 0
+        for uid, want in desired.items():
+            prev = current.get(uid)
+            if not prev or not prev.get("last_sync_ok") or prev.get("code_fp") != want["code_fp"]:
+                pending += 1
+        info["pending"] = pending
+        if pending or failed or info["missing_wrap"]:
+            info["stale"] = True
+    else:
+        if failed:
+            info["stale"] = True
+
+    return info
 
 
 def reconcile_door_usercodes(
@@ -231,6 +366,7 @@ def reconcile_door_usercodes(
     """Reconcile one lock door. Returns summary counts (no secrets)."""
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
+    dtype = str(door.get("door_type") or "").upper()
     summary = {
         "door_id": door_id,
         "set": 0,
@@ -238,16 +374,22 @@ def reconcile_door_usercodes(
         "unchanged": 0,
         "errors": 0,
         "skipped_no_slot": 0,
+        "missing_wrap": 0,
     }
     if not entity.lower().startswith("lock."):
+        return summary
+    if dtype == "ZIGBEE":
+        summary["skipped"] = "zigbee_usercode_not_supported"
         return summary
 
     cfg = load_ha_config(data_dir)
     if not cfg.ready_for_api():
         summary["errors"] += 1
+        summary["error"] = "ha_not_ready"
         return summary
-    ha = client or HaClient(cfg)
+    ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
     site_tz = _site_tz(conn, door.get("site_id"))
+    summary["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
     desired = _desired_pin_users(conn, door_id, site_tz, pepper)
     current = _load_slots(conn, door_id)
     used = _used_slots(current)
@@ -323,7 +465,7 @@ def reconcile_all_lock_usercodes(
     cfg = load_ha_config(data_dir)
     if not cfg.ready_for_api():
         return []
-    client = HaClient(cfg)
+    client = HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
     results = []
     for door in doors:
         try:

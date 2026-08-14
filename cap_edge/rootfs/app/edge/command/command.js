@@ -69,6 +69,7 @@
     popRecent: document.getElementById("popRecent"),
     popOpenBtn: document.getElementById("popOpenBtn"),
     popHeldBtn: document.getElementById("popHeldBtn"),
+    popSyncPinsBtn: document.getElementById("popSyncPinsBtn"),
     popDenyAll: document.getElementById("popDenyAll"),
   };
 
@@ -613,7 +614,11 @@
         lockLabel = (contactOpen ? "Open" : "Closed") + " · " + lockLabel;
       }
       if (s.usercode_sync_stale) {
-        lockLabel += " · PIN sync stale";
+        const sync = s.usercode_sync || {};
+        lockLabel +=
+          Number(sync.missing_wrap || 0) > 0
+            ? " · PIN sync needs re-enter"
+            : " · PIN sync stale";
       }
       return {
         open,
@@ -1909,6 +1914,27 @@
         els.popHeldBtn.dataset.mode = "held";
       }
     }
+    if (els.popSyncPinsBtn) {
+      if (lock && canInteract()) {
+        els.popSyncPinsBtn.classList.remove("hidden");
+        const sync = st.usercode_sync || {};
+        const desired = Number(sync.desired || 0);
+        const synced = Number(sync.synced || 0);
+        const missing = Number(sync.missing_wrap || 0);
+        if (st.usercode_sync_stale) {
+          els.popSyncPinsBtn.textContent =
+            missing > 0
+              ? `Sync PINs (${missing} need re-enter in Admin)`
+              : "Sync PINs to lock (stale)";
+        } else if (desired || synced) {
+          els.popSyncPinsBtn.textContent = `Sync PINs to lock (${synced}/${desired || synced})`;
+        } else {
+          els.popSyncPinsBtn.textContent = "Sync PINs to lock";
+        }
+      } else {
+        els.popSyncPinsBtn.classList.add("hidden");
+      }
+    }
     if (els.popDenyAll) {
       els.popDenyAll.checked = !!st.deny_all;
     }
@@ -1931,9 +1957,17 @@
       } else if (lock) {
         const ha = lockHaState(st) || (footConnectivityHtml(door, st, vis).online ? "connected" : "offline");
         const entity = door.ha_lock_entity_id || st.ha_lock_entity_id || "";
-        els.popSub.textContent = entity
+        const sync = st.usercode_sync || {};
+        let line = entity
           ? `${vis.label} · HA ${ha} · ${entity}`
           : `${vis.label} · HA ${ha}`;
+        if (sync.supported !== false && (sync.desired != null || sync.synced != null)) {
+          line += ` · PINs ${Number(sync.synced || 0)}/${Number(sync.desired || 0)}`;
+          if (Number(sync.missing_wrap || 0) > 0) {
+            line += ` · ${sync.missing_wrap} need re-enter`;
+          }
+        }
+        els.popSub.textContent = line;
       } else {
         const online = st.online !== false ? "Online" : "Offline";
         els.popSub.textContent = `${vis.label} · ${online} · timer ${sec}s`;
@@ -2211,6 +2245,7 @@
               ha_contact_entity_id: prev.ha_contact_entity_id || door.ha_contact_entity_id,
               ha_contact_state: prev.ha_contact_state,
               usercode_sync_stale: prev.usercode_sync_stale,
+              usercode_sync: prev.usercode_sync,
               online: prev.online,
               contact_open: prev.contact_open,
               unlocked: prev.unlocked,
@@ -2634,6 +2669,52 @@
         }
       } catch (e) {
         alert(e.message || "Control failed");
+      }
+    });
+  }
+
+  if (els.popSyncPinsBtn) {
+    els.popSyncPinsBtn.addEventListener("click", async () => {
+      if (!state.popDoorId) return;
+      if (!canInteract()) {
+        alert("You do not have permission to sync PINs.");
+        return;
+      }
+      const doorId = state.popDoorId;
+      const door = state.doors.get(doorId);
+      if (!door || !isLockDoor(door)) return;
+      try {
+        setConn("warn", "Syncing PINs…");
+        els.popSyncPinsBtn.disabled = true;
+        const data = await api(
+          `/api/doors/${encodeURIComponent(doorId)}/usercode_sync`,
+          { method: "POST", body: "{}" }
+        );
+        if (data.status) door.status = data.status;
+        setDoor(door);
+        syncPopoverControls(door);
+        applyDoorUpdate(door);
+        const s = (data.summary || {});
+        const sync = data.usercode_sync || {};
+        const parts = [];
+        if (s.set) parts.push(`set ${s.set}`);
+        if (s.cleared) parts.push(`cleared ${s.cleared}`);
+        if (s.unchanged) parts.push(`ok ${s.unchanged}`);
+        if (s.errors) parts.push(`errors ${s.errors}`);
+        if (Number(sync.missing_wrap || 0) > 0) {
+          parts.push(`${sync.missing_wrap} PIN(s) need re-enter in Admin`);
+        }
+        setConn("ok", "Live");
+        alert(
+          parts.length
+            ? `PIN sync: ${parts.join(", ")}`
+            : "PIN sync finished (nothing to change)."
+        );
+      } catch (e) {
+        setConn("bad", "Error");
+        alert(e.message || "PIN sync failed");
+      } finally {
+        els.popSyncPinsBtn.disabled = false;
       }
     });
   }
