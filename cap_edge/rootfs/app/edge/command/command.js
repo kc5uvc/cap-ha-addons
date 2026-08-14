@@ -2701,6 +2701,7 @@
         if (s.cleared) parts.push(`cleared ${s.cleared}`);
         if (s.unchanged) parts.push(`ok ${s.unchanged}`);
         if (s.errors) parts.push(`errors ${s.errors}`);
+        if (s.last_error) parts.push(String(s.last_error).slice(0, 140));
         if (Number(sync.missing_wrap || 0) > 0) {
           parts.push(`${sync.missing_wrap} PIN(s) need re-enter in Admin`);
         }

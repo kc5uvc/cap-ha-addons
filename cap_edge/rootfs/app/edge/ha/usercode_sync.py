@@ -254,6 +254,22 @@ def _delete_slot(conn, door_id: str, user_id: int) -> None:
     conn.commit()
 
 
+def _ha_err_hint(body: Any, status: int, action: str) -> str:
+    """Compact HA failure for last_error / Command (never includes PIN)."""
+    msg = ""
+    if isinstance(body, dict):
+        msg = str(
+            body.get("message")
+            or body.get("error")
+            or body.get("raw")
+            or ""
+        ).strip()
+    hint = f"{action} HTTP {status}"
+    if msg:
+        hint = f"{hint}: {msg[:120]}"
+    return hint[:200]
+
+
 def door_usercode_sync_stale(conn, door_id: str, *, data_dir=None) -> bool:
     pepper = load_edge_pepper(data_dir) if data_dir is not None else None
     info = door_usercode_sync_info(
@@ -399,13 +415,14 @@ def reconcile_door_usercodes(
         if uid in desired:
             continue
         slot = int(row["slot"])
-        _body, status = ha.clear_lock_usercode(entity, slot)
+        body, status = ha.clear_lock_usercode(entity, slot)
         ok = 200 <= int(status or 0) < 300
         if ok:
             _delete_slot(conn, door_id, uid)
             used.discard(slot)
             summary["cleared"] += 1
         else:
+            err = _ha_err_hint(body, status, "clear")
             _upsert_slot(
                 conn,
                 door_id=door_id,
@@ -414,9 +431,10 @@ def reconcile_door_usercodes(
                 cred_hash=row.get("cred_hash"),
                 code_fp=row.get("code_fp"),
                 ok=False,
-                error=f"clear HTTP {status}",
+                error=err,
             )
             summary["errors"] += 1
+            summary["last_error"] = err
 
     # Set / update desired
     for uid, want in desired.items():
@@ -435,8 +453,9 @@ def reconcile_door_usercodes(
                 summary["errors"] += 1
                 continue
             used.add(slot)
-        _body, status = ha.set_lock_usercode(entity, slot, pin)
+        body, status = ha.set_lock_usercode(entity, slot, pin)
         ok = 200 <= int(status or 0) < 300
+        err = None if ok else _ha_err_hint(body, status, "set")
         _upsert_slot(
             conn,
             door_id=door_id,
@@ -445,12 +464,13 @@ def reconcile_door_usercodes(
             cred_hash=want.get("cred_hash"),
             code_fp=fp if ok else (prev or {}).get("code_fp"),
             ok=ok,
-            error=None if ok else f"set HTTP {status}",
+            error=err,
         )
         if ok:
             summary["set"] += 1
         else:
             summary["errors"] += 1
+            summary["last_error"] = err
     return summary
 
 

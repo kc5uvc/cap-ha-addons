@@ -444,14 +444,15 @@ class HaClient:
     def set_lock_usercode(
         self, entity_id: str, code_slot: int, code: str
     ) -> Tuple[Dict[str, Any], int]:
-        """HA zwave_js.set_lock_usercode (entity_id, code_slot, code)."""
+        """HA zwave_js.set_lock_usercode (entity_id, code_slot, usercode)."""
         return self.call_service(
             "zwave_js",
             "set_lock_usercode",
             {
                 "entity_id": (entity_id or "").strip(),
                 "code_slot": int(code_slot),
-                "code": str(code),
+                # HA field is usercode (not code) — wrong key → 400 on every set.
+                "usercode": str(code),
             },
         )
 
