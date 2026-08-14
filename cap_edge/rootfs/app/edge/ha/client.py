@@ -345,6 +345,9 @@ class HaClient:
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
             name = str(attrs.get("friendly_name") or eid).strip() or eid
             dclass = str(attrs.get("device_class") or "").strip().lower()
+            # CAP Access binary sensors expose door_id — not physical contacts.
+            if attrs.get("door_id") is not None:
+                continue
             row = {
                 "entity_id": eid,
                 "name": name,
