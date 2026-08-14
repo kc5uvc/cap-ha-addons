@@ -25,6 +25,22 @@ def _ws_url(base_url: str) -> str:
 
 def fetch_entity_registry(cfg: HaConfig, *, timeout: float = 12.0) -> list:
     """Full entity registry list (dicts with entity_id, device_id, platform, …)."""
+    return _ws_command_result(
+        cfg, "config/entity_registry/list", timeout=timeout
+    )
+
+
+def fetch_ha_users(cfg: HaConfig, *, timeout: float = 12.0) -> list:
+    """
+    HA People / auth users via config/auth/list (requires admin LLAT).
+    Each item typically includes id, name, is_active, system_generated, …
+    """
+    return _ws_command_result(cfg, "config/auth/list", timeout=timeout)
+
+
+def _ws_command_result(
+    cfg: HaConfig, command_type: str, *, timeout: float = 12.0
+) -> list:
     token = (cfg.token or "").strip()
     if not token or not (cfg.base_url or "").strip():
         return []
@@ -46,7 +62,7 @@ def fetch_entity_registry(cfg: HaConfig, *, timeout: float = 12.0) -> list:
         auth = json.loads(ws.recv())
         if auth.get("type") != "auth_ok":
             return []
-        ws.send(json.dumps({"id": 1, "type": "config/entity_registry/list"}))
+        ws.send(json.dumps({"id": 1, "type": command_type}))
         deadline = time.monotonic() + float(timeout)
         while time.monotonic() < deadline:
             msg = json.loads(ws.recv())

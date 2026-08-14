@@ -1079,6 +1079,32 @@ def main() -> int:
                 contacts, ctstatus = client.list_contact_entities()
                 if 200 <= int(ctstatus or 0) < 300 and contacts:
                     host_info["ha_contacts"] = contacts[:200]
+                try:
+                    from edge.ha.ws_events import fetch_ha_users
+
+                    raw_users = fetch_ha_users(ha_cfg)
+                    users_out = []
+                    for u in raw_users or []:
+                        if not isinstance(u, dict):
+                            continue
+                        if u.get("system_generated"):
+                            continue
+                        uid = str(u.get("id") or "").strip()
+                        if not uid or len(uid) > 64:
+                            continue
+                        name = str(u.get("name") or "").strip() or uid
+                        users_out.append(
+                            {
+                                "id": uid,
+                                "name": name[:128],
+                                "is_active": bool(u.get("is_active", True)),
+                                "is_owner": bool(u.get("is_owner")),
+                            }
+                        )
+                    # Always set when HA bridge is ready so Admin can clear stale lists.
+                    host_info["ha_users"] = users_out[:100]
+                except Exception:
+                    pass
         except Exception:
             pass
         body = {
