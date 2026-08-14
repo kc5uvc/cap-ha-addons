@@ -80,6 +80,11 @@ button, input, select { font: inherit; }
   padding: 0.55rem 0.9rem;
   cursor: pointer;
   transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.2;
 }
 .btn:hover { border-color: var(--cyan); }
 .btn:active { transform: scale(0.98); }
@@ -730,15 +735,28 @@ body.is-fullscreen .top {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tile-actions { display: flex; gap: 0.25rem; flex-shrink: 0; }
-.badge-stack { display: flex; gap: 0.3rem; flex-wrap: wrap; justify-content: flex-end; }
+.tile-actions { display: flex; gap: 0.25rem; flex-shrink: 0; align-items: center; }
+.badge-stack {
+  display: flex;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  align-content: center;
+}
 .badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 0.62rem;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   padding: 0.12rem 0.35rem;
   border-radius: 5px;
+  text-align: center;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 .badge.red { background: rgba(232, 93, 93, 0.2); color: var(--red); }
 .badge.yellow { background: rgba(230, 200, 74, 0.18); color: var(--yellow); }
