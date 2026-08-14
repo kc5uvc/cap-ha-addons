@@ -50,10 +50,13 @@ class HaApi:
         doors = []
         for d in resp.get("doors") or []:
             st = d.get("status") or {}
+            lock_eid = d.get("ha_lock_entity_id") or (st.get("ha_lock_entity_id") if isinstance(st, dict) else None)
+            cover_eid = d.get("ha_cover_entity_id")
             doors.append(
                 {
                     "door_id": d.get("door_id"),
                     "name": d.get("name"),
+                    "door_type": d.get("door_type"),
                     "is_active": d.get("is_active"),
                     "open_seconds": d.get("open_seconds"),
                     "unlocked": bool(st.get("unlocked")),
@@ -61,6 +64,12 @@ class HaApi:
                     "online": bool(st.get("online")),
                     "contact_open": bool(st.get("contact_open")),
                     "deny_all": bool(st.get("deny_all")),
+                    # Needed by CAP Access so it does not create CapDoorLock
+                    # proxies for Z-Wave/Zigbee doors (Configure Door footgun).
+                    "is_lock": bool(d.get("is_lock")),
+                    "is_cover": bool(d.get("is_cover")),
+                    "ha_lock_entity_id": (str(lock_eid).strip() if lock_eid else None) or None,
+                    "ha_cover_entity_id": (str(cover_eid).strip() if cover_eid else None) or None,
                 }
             )
         return {"doors": doors, "agent_version": self.agent_version}, 200

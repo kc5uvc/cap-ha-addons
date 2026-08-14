@@ -318,9 +318,11 @@ class HaClient:
             if not eid.startswith("lock."):
                 continue
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
-            # CapDoorLock proxies — never offer these in Configure Door.
-            # Match door_id or cap_access (HA omits attributes that are None).
-            if attrs.get("cap_access") is True or attrs.get("door_id"):
+            if (
+                eid.startswith("lock.cap_")
+                or attrs.get("cap_access") is True
+                or attrs.get("door_id")
+            ):
                 cap_ids.append(eid[:128])
                 continue
             name = str(attrs.get("friendly_name") or eid).strip() or eid
