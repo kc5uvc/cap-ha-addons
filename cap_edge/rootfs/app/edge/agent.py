@@ -1008,9 +1008,18 @@ def main() -> int:
                 covers, cstatus = client.list_cover_entities()
                 if 200 <= int(cstatus or 0) < 300 and covers:
                     host_info["ha_covers"] = covers[:150]
-                locks, lstatus = client.list_lock_entities()
-                if 200 <= int(lstatus or 0) < 300 and locks:
-                    host_info["ha_locks"] = locks[:150]
+                locks, cap_lock_ids, lstatus = client.list_lock_entities_with_meta()
+                if 200 <= int(lstatus or 0) < 300:
+                    if locks:
+                        host_info["ha_locks"] = locks[:150]
+                    else:
+                        # Clear stale cache when HA only had CapDoorLock proxies.
+                        host_info["ha_locks"] = []
+                    host_info["ha_cap_access_lock_ids"] = [
+                        str(x).strip()[:128]
+                        for x in (cap_lock_ids or [])
+                        if str(x).strip()
+                    ][:150]
                 contacts, ctstatus = client.list_contact_entities()
                 if 200 <= int(ctstatus or 0) < 300 and contacts:
                     host_info["ha_contacts"] = contacts[:200]

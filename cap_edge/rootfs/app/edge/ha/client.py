@@ -298,22 +298,30 @@ class HaClient:
 
     def list_lock_entities(self) -> Tuple[List[Dict[str, Any]], int]:
         """Sorted lock.* entities from HA states (Z-Wave / Zigbee), with state."""
+        locks, _cap_ids, status = self.list_lock_entities_with_meta()
+        return locks, status
+
+    def list_lock_entities_with_meta(
+        self,
+    ) -> Tuple[List[Dict[str, Any]], List[str], int]:
+        """
+        Lock picker list plus CapDoorLock entity_ids that were omitted.
+        Cap ids are uploaded so CAP Admin can scrub stale phone-home caches.
+        """
         states, status = self.list_states()
         if status < 200 or status >= 300:
-            return [], status
+            return [], [], status
         out: List[Dict[str, Any]] = []
+        cap_ids: List[str] = []
         for st in states:
             eid = str(st.get("entity_id") or "").strip()
             if not eid.startswith("lock."):
                 continue
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
-            # Omit CAP Access CapDoorLock proxies (door_id + held_unlocked + deny_all).
-            # Mapping those in Configure Door deadlocks Edge ↔ HA on unlock.
-            if (
-                "door_id" in attrs
-                and "held_unlocked" in attrs
-                and "deny_all" in attrs
-            ):
+            # CapDoorLock proxies — never offer these in Configure Door.
+            # Match door_id or cap_access (HA omits attributes that are None).
+            if attrs.get("cap_access") is True or attrs.get("door_id"):
+                cap_ids.append(eid[:128])
                 continue
             name = str(attrs.get("friendly_name") or eid).strip() or eid
             out.append(
@@ -324,7 +332,7 @@ class HaClient:
                 }
             )
         out.sort(key=lambda x: (x.get("name") or "").lower())
-        return out, status
+        return out, cap_ids, status
 
     def list_contact_entities(self) -> Tuple[List[Dict[str, Any]], int]:
         """

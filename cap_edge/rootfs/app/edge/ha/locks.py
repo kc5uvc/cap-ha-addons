@@ -36,14 +36,14 @@ def _normalize_entity(entity: str) -> str:
 
 def _looks_like_cap_access_proxy(attrs: Any) -> bool:
     """
-    CAP Access CapDoorLock exposes door_id + held_unlocked + deny_all.
-    Calling lock.unlock on that entity calls Edge open, which calls HA again → 500.
+    CAP Access CapDoorLock exposes door_id (and preferably cap_access=True).
+    HA omits attributes whose value is None, so do not require held_unlocked.
     """
     if not isinstance(attrs, dict):
         return False
-    if "door_id" not in attrs:
-        return False
-    return "held_unlocked" in attrs and "deny_all" in attrs
+    if attrs.get("cap_access") is True:
+        return True
+    return bool(attrs.get("door_id"))
 
 
 def _call_lock_service(
