@@ -1,3 +1,5 @@
 # CAP Edge agent dependencies (Pi venv).
 # Required for Command login: Admin passwords use Werkzeug scrypt (stdlib fallback is pbkdf2-only).
 werkzeug>=3.0.0,<4
+# HA entity registry (platform / integration) for Configure Door pickers.
+websocket-client>=1.6.0,<2

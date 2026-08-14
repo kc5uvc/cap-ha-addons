@@ -296,6 +296,20 @@ class HaClient:
         out.sort(key=lambda x: (x.get("name") or "").lower())
         return out, status
 
+    def _entity_platforms(self) -> Dict[str, str]:
+        """Cached entity_id → HA integration platform (empty if WS unavailable)."""
+        cached = getattr(self, "_entity_platforms_cache", None)
+        if cached is not None:
+            return cached
+        try:
+            from edge.ha.ws_registry import fetch_entity_platforms
+
+            cached = fetch_entity_platforms(self.cfg, timeout=self.timeout)
+        except Exception:
+            cached = {}
+        self._entity_platforms_cache = cached if isinstance(cached, dict) else {}
+        return self._entity_platforms_cache
+
     def list_lock_entities(self) -> Tuple[List[Dict[str, Any]], int]:
         """Sorted lock.* entities from HA states (Z-Wave / Zigbee), with state."""
         locks, _cap_ids, status = self.list_lock_entities_with_meta()
@@ -307,10 +321,19 @@ class HaClient:
         """
         Lock picker list plus CapDoorLock entity_ids that were omitted.
         Cap ids are uploaded so CAP Admin can scrub stale phone-home caches.
+        Prefers HA entity-registry platform == cap_access (integration filter).
         """
         states, status = self.list_states()
         if status < 200 or status >= 300:
             return [], [], status
+        try:
+            from edge.ha.ws_registry import platform_blocked_for_picker
+        except Exception:
+
+            def platform_blocked_for_picker(platform: str) -> bool:  # type: ignore
+                return (platform or "").strip().lower() == "cap_access"
+
+        platforms = self._entity_platforms()
         out: List[Dict[str, Any]] = []
         cap_ids: List[str] = []
         for st in states:
@@ -318,6 +341,12 @@ class HaClient:
             if not eid.startswith("lock."):
                 continue
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
+            platform = str(platforms.get(eid) or "").strip()
+            # Primary: HA integration (entity registry platform).
+            if platform_blocked_for_picker(platform):
+                cap_ids.append(eid[:128])
+                continue
+            # Fallbacks when registry WS is unavailable / incomplete.
             if (
                 eid.startswith("lock.cap_")
                 or attrs.get("cap_access") is True
@@ -326,13 +355,14 @@ class HaClient:
                 cap_ids.append(eid[:128])
                 continue
             name = str(attrs.get("friendly_name") or eid).strip() or eid
-            out.append(
-                {
-                    "entity_id": eid,
-                    "name": name,
-                    "state": str(st.get("state") or "").strip().lower() or None,
-                }
-            )
+            row: Dict[str, Any] = {
+                "entity_id": eid,
+                "name": name,
+                "state": str(st.get("state") or "").strip().lower() or None,
+            }
+            if platform:
+                row["platform"] = platform[:64]
+            out.append(row)
         out.sort(key=lambda x: (x.get("name") or "").lower())
         return out, cap_ids, status
 
@@ -345,6 +375,14 @@ class HaClient:
         states, status = self.list_states()
         if status < 200 or status >= 300:
             return [], status
+        try:
+            from edge.ha.ws_registry import platform_blocked_for_picker
+        except Exception:
+
+            def platform_blocked_for_picker(platform: str) -> bool:  # type: ignore
+                return (platform or "").strip().lower() == "cap_access"
+
+        platforms = self._entity_platforms()
         doorish = {"door", "opening", "window", "garage_door", "safety"}
         preferred: List[Dict[str, Any]] = []
         other: List[Dict[str, Any]] = []
@@ -353,6 +391,9 @@ class HaClient:
             if not eid.startswith("binary_sensor."):
                 continue
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
+            platform = str(platforms.get(eid) or "").strip()
+            if platform_blocked_for_picker(platform):
+                continue
             name = str(attrs.get("friendly_name") or eid).strip() or eid
             dclass = str(attrs.get("device_class") or "").strip().lower()
             # CAP Access binary sensors expose door_id — not physical contacts.
@@ -364,6 +405,8 @@ class HaClient:
                 "state": str(st.get("state") or "").strip().lower() or None,
                 "device_class": dclass or None,
             }
+            if platform:
+                row["platform"] = platform[:64]
             if dclass in doorish:
                 preferred.append(row)
             else:
