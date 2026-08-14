@@ -1500,6 +1500,30 @@
     window.addEventListener("pointerup", onUp);
   }
 
+  function doorBadgeHtml(door, st, vis, summary, { cover, lock }) {
+    const lockBadge = (() => {
+      if (!lock) return "";
+      const t = String(door.door_type || "").toUpperCase();
+      return `<span class="badge ha">${t === "ZIGBEE" ? "Zigbee" : "Z-Wave"}</span>`;
+    })();
+    return [
+      lock && vis.unlocked ? `<span class="badge yellow contact">Unlocked</span>` : "",
+      lock && vis.hasContact && vis.contactOpen
+        ? `<span class="badge yellow contact">Open</span>`
+        : "",
+      !lock && vis.open ? `<span class="badge yellow contact">Open</span>` : "",
+      !cover && !lock && st.door_forced ? `<span class="badge red">Forced</span>` : "",
+      !cover && !lock && st.door_stuck ? `<span class="badge red">Stuck</span>` : "",
+      st.deny_all ? `<span class="badge red">Deny all</span>` : "",
+      lock && st.usercode_sync_stale ? `<span class="badge yellow">PIN sync</span>` : "",
+      summary.badge === "unknown" ? `<span class="badge red">Unknown tag</span>` : "",
+      summary.badge === "denied" ? `<span class="badge yellow">Denied</span>` : "",
+      cover ? `<span class="badge ha">HA</span>` : "",
+      lockBadge,
+      !cover && !lock && st.virtual ? `<span class="badge virtual">Virtual</span>` : "",
+    ].join("");
+  }
+
   function patchDoorTile(door) {
     const root = activePage()?.type === "map" ? els.mapMarkers : els.grid;
     const tile = root && root.querySelector(`.door-tile[data-door-id="${cssEscape(door.door_id)}"]`);
@@ -1539,52 +1563,9 @@
     }
     const stack = tile.querySelector(".badge-stack");
     if (stack) {
-      const keep = Array.from(stack.querySelectorAll(".badge")).filter(
-        (b) =>
-          !b.classList.contains("contact") &&
-          !b.classList.contains("virtual") &&
-          !b.classList.contains("ha") &&
-          b.textContent !== "Forced" &&
-          b.textContent !== "Stuck" &&
-          b.textContent !== "Open" &&
-          b.textContent !== "Virtual" &&
-          b.textContent !== "HA" &&
-          b.textContent !== "Z-Wave" &&
-          b.textContent !== "Zigbee"
-      );
-      stack.innerHTML = "";
-      if (vis.open) {
-        const b = document.createElement("span");
-        b.className = "badge yellow contact";
-        b.textContent = lock ? "Unlocked" : "Open";
-        stack.appendChild(b);
-      }
-      if (!cover && !lock && st.door_forced) {
-        const b = document.createElement("span");
-        b.className = "badge red";
-        b.textContent = "Forced";
-        stack.appendChild(b);
-      }
-      if (!cover && !lock && st.door_stuck) {
-        const b = document.createElement("span");
-        b.className = "badge red";
-        b.textContent = "Stuck";
-        stack.appendChild(b);
-      }
-      if (cover) {
-        const b = document.createElement("span");
-        b.className = "badge ha";
-        b.textContent = "HA";
-        stack.appendChild(b);
-      }
-      if (lock) {
-        const b = document.createElement("span");
-        b.className = "badge ha";
-        const t = String(door.door_type || "").toUpperCase();
-        b.textContent = t === "ZIGBEE" ? "Zigbee" : "Z-Wave";
-        stack.appendChild(b);
-      }
-      keep.forEach((el) => stack.appendChild(el));
+      // Rebuild from live status — do not "keep" old chips (PIN sync / Deny all
+      // used to stick forever after a successful sync cleared stale).
+      stack.innerHTML = doorBadgeHtml(door, st, vis, summary, { cover, lock });
     }
     const actor = summary.last_actor || "—";
     const actorName = tile.querySelector(".actor-name");
@@ -1620,27 +1601,7 @@
     if (state.edit && mode === "grid") tile.draggable = true;
 
     const actor = summary.last_actor || "—";
-    const lockBadge = (() => {
-      if (!lock) return "";
-      const t = String(door.door_type || "").toUpperCase();
-      return `<span class="badge ha">${t === "ZIGBEE" ? "Zigbee" : "Z-Wave"}</span>`;
-    })();
-    const badgeHtml = [
-      lock && vis.unlocked ? `<span class="badge yellow contact">Unlocked</span>` : "",
-      lock && vis.hasContact && vis.contactOpen
-        ? `<span class="badge yellow contact">Open</span>`
-        : "",
-      !lock && vis.open ? `<span class="badge yellow contact">Open</span>` : "",
-      !cover && !lock && st.door_forced ? `<span class="badge red">Forced</span>` : "",
-      !cover && !lock && st.door_stuck ? `<span class="badge red">Stuck</span>` : "",
-      st.deny_all ? `<span class="badge red">Deny all</span>` : "",
-      lock && st.usercode_sync_stale ? `<span class="badge yellow">PIN sync</span>` : "",
-      summary.badge === "unknown" ? `<span class="badge red">Unknown tag</span>` : "",
-      summary.badge === "denied" ? `<span class="badge yellow">Denied</span>` : "",
-      cover ? `<span class="badge ha">HA</span>` : "",
-      lockBadge,
-      !cover && !lock && st.virtual ? `<span class="badge virtual">Virtual</span>` : "",
-    ].join("");
+    const badgeHtml = doorBadgeHtml(door, st, vis, summary, { cover, lock });
 
     // Menu first on map tiles so ⋮ is never clipped behind badges / overflow.
     const actionsHtml =

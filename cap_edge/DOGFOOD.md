@@ -2,7 +2,7 @@
 
 Use after installing the Supervisor add-on from `integrations/homeassistant/addons/`.
 
-1. [ ] Sync + install: `python scripts/sync_ha_addon_edge.py`, copy addons to HA `/addons` (or add repo), Install/Start **CAP Edge** **0.7.71+**.
+1. [ ] Sync + install: `python scripts/sync_ha_addon_edge.py`, copy addons to HA `/addons` (or add repo), Install/Start **CAP Edge** **0.7.72+**.
 2. [ ] Ingress opens `/support/pair` with a **claim code** (also printed in add-on logs).
 3. [ ] CAP Admin → bind claim to **House** site (not Shop). Shop Pi Edge stays bound to Shop.
 4. [ ] Ingress shows **edge_token** after bind → Add Integration **CAP Access** → URL `http://cap-edge:8080` + token → HA LLAT → bridge ready.
