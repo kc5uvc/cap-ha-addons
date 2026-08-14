@@ -97,6 +97,19 @@ class RuntimeStore:
             self.conn.execute(
                 "ALTER TABLE door_runtime ADD COLUMN ha_jam_entity_id TEXT"
             )
+        if "ha_lock_miss_streak" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN ha_lock_miss_streak "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        if "ha_lock_state_hold" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN ha_lock_state_hold TEXT"
+            )
+        if "ha_lock_last_ok_at" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN ha_lock_last_ok_at REAL"
+            )
 
     def seed_from_replica(self, replica_conn: sqlite3.Connection) -> int:
         """Ensure a runtime row exists for every replica door. Returns count seeded/kept."""
@@ -658,4 +671,114 @@ class RuntimeStore:
             "lock_jammed": jammed,
             "ha_battery_entity_id": bat_eid,
             "ha_jam_entity_id": jam_eid,
+            "ha_lock_miss_streak": (
+                int(row["ha_lock_miss_streak"])
+                if "ha_lock_miss_streak" in keys and row["ha_lock_miss_streak"] is not None
+                else 0
+            ),
+            "ha_lock_last_ok_at": (
+                float(row["ha_lock_last_ok_at"])
+                if "ha_lock_last_ok_at" in keys and row["ha_lock_last_ok_at"] is not None
+                else None
+            ),
         }
+
+    def note_ha_lock_poll(
+        self,
+        door_id: str,
+        *,
+        online: bool,
+        state: Optional[str] = None,
+        offline_after_misses: int = 3,
+    ) -> Dict[str, Any]:
+        """
+        Debounce HA lock offline: require consecutive bad polls before Command
+        shows HA offline. Holds last good lock/unlock state during the grace.
+        """
+        door_id = str(door_id)
+        state_n = (state or "").strip().lower() or None
+        good = bool(online) and state_n not in (None, "unavailable", "unknown", "")
+        threshold = max(1, int(offline_after_misses or 3))
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO door_runtime(door_id, online, contact_open, virtual)
+                VALUES(?, 1, 0, 0)
+                """,
+                (door_id,),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM door_runtime WHERE door_id = ?", (door_id,)
+            ).fetchone()
+            if not row:
+                return {
+                    "online": bool(online),
+                    "state": state_n,
+                    "miss_streak": 0,
+                    "held": False,
+                    "last_ok_at": None,
+                }
+            keys = row.keys()
+            hold = None
+            if "ha_lock_state_hold" in keys and row["ha_lock_state_hold"]:
+                hold = str(row["ha_lock_state_hold"]).strip().lower() or None
+            prev_streak = 0
+            if "ha_lock_miss_streak" in keys and row["ha_lock_miss_streak"] is not None:
+                try:
+                    prev_streak = int(row["ha_lock_miss_streak"])
+                except (TypeError, ValueError):
+                    prev_streak = 0
+            last_ok = None
+            if "ha_lock_last_ok_at" in keys and row["ha_lock_last_ok_at"] is not None:
+                try:
+                    last_ok = float(row["ha_lock_last_ok_at"])
+                except (TypeError, ValueError):
+                    last_ok = None
+
+            if good:
+                self.conn.execute(
+                    """
+                    UPDATE door_runtime
+                    SET ha_lock_miss_streak = 0,
+                        ha_lock_state_hold = ?,
+                        ha_lock_last_ok_at = ?
+                    WHERE door_id = ?
+                    """,
+                    (state_n, now, door_id),
+                )
+                self.conn.commit()
+                return {
+                    "online": True,
+                    "state": state_n,
+                    "miss_streak": 0,
+                    "held": False,
+                    "last_ok_at": now,
+                }
+
+            streak = prev_streak + 1
+            self.conn.execute(
+                """
+                UPDATE door_runtime
+                SET ha_lock_miss_streak = ?
+                WHERE door_id = ?
+                """,
+                (streak, door_id),
+            )
+            self.conn.commit()
+            # Hold last good presentation until threshold crossed.
+            if streak < threshold and hold:
+                return {
+                    "online": True,
+                    "state": hold,
+                    "miss_streak": streak,
+                    "held": True,
+                    "last_ok_at": last_ok,
+                }
+            return {
+                "online": False,
+                "state": state_n or hold,
+                "miss_streak": streak,
+                "held": False,
+                "last_ok_at": last_ok,
+            }

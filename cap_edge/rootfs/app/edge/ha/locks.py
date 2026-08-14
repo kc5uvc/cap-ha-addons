@@ -299,6 +299,40 @@ def lock_snapshot_for_door(
     }
 
 
+# Consecutive bad HA polls before Command shows HA offline (avoids 1–2s flicker).
+HA_LOCK_OFFLINE_AFTER_MISSES = 3
+
+
+def stabilize_lock_snapshot(
+    runtime,
+    door_id: str,
+    snap: Dict[str, Any],
+    *,
+    offline_after_misses: int = HA_LOCK_OFFLINE_AFTER_MISSES,
+) -> Dict[str, Any]:
+    """Apply miss-streak debounce; keep last good lock state during grace."""
+    out = dict(snap or {})
+    if runtime is None:
+        return out
+    try:
+        adj = runtime.note_ha_lock_poll(
+            door_id,
+            online=bool(out.get("ha_online")),
+            state=out.get("ha_lock_state"),
+            offline_after_misses=offline_after_misses,
+        )
+    except Exception:
+        return out
+    out["ha_online"] = bool(adj.get("online"))
+    if adj.get("state") is not None:
+        out["ha_lock_state"] = adj.get("state")
+    out["ha_lock_miss_streak"] = int(adj.get("miss_streak") or 0)
+    out["ha_lock_online_held"] = bool(adj.get("held"))
+    if adj.get("last_ok_at") is not None:
+        out["ha_lock_last_ok_at"] = adj.get("last_ok_at")
+    return out
+
+
 def apply_lock_status_overlay(st: Optional[Dict[str, Any]], snap: Dict[str, Any]) -> Dict[str, Any]:
     """Merge HA lock snapshot into a runtime status dict for Command UI."""
     out = dict(st or {})
@@ -310,6 +344,12 @@ def apply_lock_status_overlay(st: Optional[Dict[str, Any]], snap: Dict[str, Any]
     out["ha_lock_entity_id"] = snap.get("ha_lock_entity_id")
     out["ha_lock_state"] = snap.get("ha_lock_state")
     out["online"] = bool(snap.get("ha_online"))
+    if snap.get("ha_lock_miss_streak") is not None:
+        out["ha_lock_miss_streak"] = snap.get("ha_lock_miss_streak")
+    if snap.get("ha_lock_online_held") is not None:
+        out["ha_lock_online_held"] = snap.get("ha_lock_online_held")
+    if snap.get("ha_lock_last_ok_at") is not None:
+        out["ha_lock_last_ok_at"] = snap.get("ha_lock_last_ok_at")
     # Treat unlocked as "open" for glyph/contact-style UI.
     if state in ("unlocked", "unlocking", "open"):
         out["contact_open"] = True

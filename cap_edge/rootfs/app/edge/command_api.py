@@ -491,7 +491,11 @@ class CommandApi:
         if not item.get("is_lock"):
             return item
         try:
-            from edge.ha.locks import apply_lock_status_overlay, lock_snapshot_for_door
+            from edge.ha.locks import (
+                apply_lock_status_overlay,
+                lock_snapshot_for_door,
+                stabilize_lock_snapshot,
+            )
         except Exception:
             return item
         st0 = item.get("status") or {}
@@ -504,6 +508,7 @@ class CommandApi:
             battery_entity_id=st0.get("ha_battery_entity_id"),
             battery_pct=st0.get("battery_pct"),
         )
+        snap = stabilize_lock_snapshot(self.runtime, item["door_id"], snap)
         item["ha_lock_entity_id"] = snap.get("ha_lock_entity_id") or item.get(
             "ha_lock_entity_id"
         )
@@ -1117,7 +1122,11 @@ class CommandApi:
                 pass
         if lock_mapped:
             try:
-                from edge.ha.locks import apply_lock_status_overlay, lock_snapshot_for_door
+                from edge.ha.locks import (
+                    apply_lock_status_overlay,
+                    lock_snapshot_for_door,
+                    stabilize_lock_snapshot,
+                )
 
                 snap = lock_snapshot_for_door(self.data_dir, self.replica, door_id)
                 if lock_entity and not snap.get("ha_lock_state"):
@@ -1125,6 +1134,7 @@ class CommandApi:
                     snap["ha_lock_state"] = "unlocking"
                     snap["ha_online"] = True
                     snap["ha_reachable"] = True
+                snap = stabilize_lock_snapshot(self.runtime, door_id, snap)
                 st = apply_lock_status_overlay(st, snap)
             except Exception:
                 pass
@@ -1165,7 +1175,11 @@ class CommandApi:
         """Background HA lock call finished — audit + push true state to Command."""
         body = body or {}
         try:
-            from edge.ha.locks import apply_lock_status_overlay, lock_snapshot_for_door
+            from edge.ha.locks import (
+                apply_lock_status_overlay,
+                lock_snapshot_for_door,
+                stabilize_lock_snapshot,
+            )
         except Exception as e:
             print(f"[command] ha lock finish import error door={door_id}: {e}", flush=True)
             return
@@ -1180,6 +1194,7 @@ class CommandApi:
                 )
                 snap["ha_online"] = True
                 snap["ha_reachable"] = True
+            snap = stabilize_lock_snapshot(self.runtime, door_id, snap)
             st = apply_lock_status_overlay(st, snap)
             kind = "remote_open" if lock_action == "unlock" else "lock"
             reason = f"Lock {lock_action} {detail}"
@@ -1207,16 +1222,15 @@ class CommandApi:
                 flush=True,
             )
             # Prefer live HA state so UI does not stick on unlocking…
-            if snap.get("ha_lock_state"):
-                st = apply_lock_status_overlay(st, snap)
-            else:
+            if not snap.get("ha_lock_state"):
                 snap = {
                     "ha_lock_entity_id": detail if detail and "." in str(detail) else None,
                     "ha_lock_state": "locked" if lock_action == "unlock" else "unlocked",
                     "ha_online": False,
                     "ha_reachable": False,
                 }
-                st = apply_lock_status_overlay(st, snap)
+            snap = stabilize_lock_snapshot(self.runtime, door_id, snap)
+            st = apply_lock_status_overlay(st, snap)
 
         try:
             self.hub.publish("door.status", {"door_id": door_id, "status": st})
