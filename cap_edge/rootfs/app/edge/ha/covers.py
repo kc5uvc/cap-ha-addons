@@ -71,6 +71,12 @@ def _call_cover_service(
         return False, f"http_{status}", body if isinstance(body, dict) else None
 
     try:
+        from edge.ha.state_cache import invalidate
+
+        invalidate("covers")
+    except Exception:
+        pass
+    try:
         log(f"[ha] cover.{service} ok door={door_id} entity={entity}")
     except Exception:
         pass
@@ -114,20 +120,26 @@ def fetch_cover_states(data_dir) -> Tuple[Dict[str, str], bool]:
     """
     if data_dir is None:
         return {}, False
-    cfg = load_ha_config(data_dir)
-    if not cfg.ready_for_api():
-        return {}, False
-    client = HaClient(cfg)
-    covers, status = client.list_cover_entities()
-    if status < 200 or status >= 300:
-        return {}, False
-    out: Dict[str, str] = {}
-    for c in covers:
-        eid = str((c or {}).get("entity_id") or "").strip()
-        st = str((c or {}).get("state") or "").strip().lower()
-        if eid:
-            out[eid] = st or "unknown"
-    return out, True
+
+    def _fetch() -> Tuple[Dict[str, str], bool]:
+        cfg = load_ha_config(data_dir)
+        if not cfg.ready_for_api():
+            return {}, False
+        client = HaClient(cfg)
+        covers, status = client.list_cover_entities()
+        if status < 200 or status >= 300:
+            return {}, False
+        out: Dict[str, str] = {}
+        for c in covers:
+            eid = str((c or {}).get("entity_id") or "").strip()
+            st = str((c or {}).get("state") or "").strip().lower()
+            if eid:
+                out[eid] = st or "unknown"
+        return out, True
+
+    from edge.ha.state_cache import get_or_fetch
+
+    return get_or_fetch(("covers", str(data_dir)), _fetch)
 
 
 def cover_snapshot_for_door(

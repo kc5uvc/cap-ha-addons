@@ -97,6 +97,12 @@ def _call_lock_service(
         return False, f"http_{status}", body if isinstance(body, dict) else None
 
     try:
+        from edge.ha.state_cache import invalidate
+
+        invalidate("locks")
+    except Exception:
+        pass
+    try:
         log(f"[ha] lock.{service} ok door={door_id} entity={entity}")
     except Exception:
         pass
@@ -137,20 +143,26 @@ def fetch_lock_states(data_dir) -> Tuple[Dict[str, str], bool]:
     """Map entity_id -> HA state. Second value True when HA API succeeded."""
     if data_dir is None:
         return {}, False
-    cfg = load_ha_config(data_dir)
-    if not cfg.ready_for_api():
-        return {}, False
-    client = HaClient(cfg)
-    locks, status = client.list_lock_entities()
-    if status < 200 or status >= 300:
-        return {}, False
-    out: Dict[str, str] = {}
-    for row in locks:
-        eid = str((row or {}).get("entity_id") or "").strip()
-        st = str((row or {}).get("state") or "").strip().lower()
-        if eid:
-            out[eid] = st or "unknown"
-    return out, True
+
+    def _fetch() -> Tuple[Dict[str, str], bool]:
+        cfg = load_ha_config(data_dir)
+        if not cfg.ready_for_api():
+            return {}, False
+        client = HaClient(cfg)
+        locks, status = client.list_lock_entities()
+        if status < 200 or status >= 300:
+            return {}, False
+        out: Dict[str, str] = {}
+        for row in locks:
+            eid = str((row or {}).get("entity_id") or "").strip()
+            st = str((row or {}).get("state") or "").strip().lower()
+            if eid:
+                out[eid] = st or "unknown"
+        return out, True
+
+    from edge.ha.state_cache import get_or_fetch
+
+    return get_or_fetch(("locks", str(data_dir)), _fetch)
 
 
 def lock_snapshot_for_door(

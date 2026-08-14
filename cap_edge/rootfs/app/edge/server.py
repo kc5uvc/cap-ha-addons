@@ -77,26 +77,43 @@ def start_server(
                 return None
 
         def _send_bytes(self, status: int, data: bytes, content_type: str):
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as exc:
+                if self._client_gone(exc):
+                    return
+                raise
+
+        def _client_gone(self, exc: BaseException) -> bool:
+            return isinstance(
+                exc,
+                (BrokenPipeError, ConnectionResetError, ConnectionAbortedError),
+            )
 
         def _send(self, status: int, payload: dict):
             body = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            if "source" in payload:
-                self.send_header("X-CAP-Access-Source", str(payload.get("source")))
-            if "duration_ms" in payload:
-                self.send_header("X-CAP-Duration-Ms", str(payload["duration_ms"]))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                if "source" in payload:
+                    self.send_header("X-CAP-Access-Source", str(payload.get("source")))
+                if "duration_ms" in payload:
+                    self.send_header("X-CAP-Duration-Ms", str(payload["duration_ms"]))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as exc:
+                # CAP Access / browsers often cancel slow polls; not an Edge fault.
+                if self._client_gone(exc):
+                    return
+                raise
 
         def _send_redirect(self, location: str, status: int = 302):
             self.send_response(status)

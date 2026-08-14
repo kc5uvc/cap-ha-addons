@@ -43,20 +43,26 @@ def fetch_contact_states(data_dir) -> Tuple[Dict[str, str], bool]:
     """Map entity_id -> HA state. Second value True when HA API succeeded."""
     if data_dir is None:
         return {}, False
-    cfg = load_ha_config(data_dir)
-    if not cfg.ready_for_api():
-        return {}, False
-    client = HaClient(cfg)
-    sensors, status = client.list_contact_entities()
-    if status < 200 or status >= 300:
-        return {}, False
-    out: Dict[str, str] = {}
-    for row in sensors:
-        eid = str((row or {}).get("entity_id") or "").strip()
-        st = str((row or {}).get("state") or "").strip().lower()
-        if eid:
-            out[eid] = st or "unknown"
-    return out, True
+
+    def _fetch() -> Tuple[Dict[str, str], bool]:
+        cfg = load_ha_config(data_dir)
+        if not cfg.ready_for_api():
+            return {}, False
+        client = HaClient(cfg)
+        sensors, status = client.list_contact_entities()
+        if status < 200 or status >= 300:
+            return {}, False
+        out: Dict[str, str] = {}
+        for row in sensors:
+            eid = str((row or {}).get("entity_id") or "").strip()
+            st = str((row or {}).get("state") or "").strip().lower()
+            if eid:
+                out[eid] = st or "unknown"
+        return out, True
+
+    from edge.ha.state_cache import get_or_fetch
+
+    return get_or_fetch(("contacts", str(data_dir)), _fetch)
 
 
 def contact_snapshot_for_door(
