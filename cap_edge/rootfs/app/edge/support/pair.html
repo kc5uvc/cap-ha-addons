@@ -159,12 +159,31 @@
     <p class="err" id="err" hidden></p>
   </main>
   <script>
+    function pairApiUrl() {
+      // Under Supervisor Ingress the page lives at .../support/pair; absolute
+      // "/api/..." would hit Home Assistant Core and return non-JSON.
+      const path = (window.location.pathname || "").replace(/\/+$/, "");
+      const marker = "/support/pair";
+      const idx = path.lastIndexOf(marker);
+      const root = idx >= 0 ? path.slice(0, idx) : "";
+      return root + "/api/support/pair";
+    }
+
     async function load() {
       const err = document.getElementById("err");
       err.hidden = true;
       try {
-        const res = await fetch("/api/support/pair", { credentials: "same-origin" });
-        const data = await res.json();
+        const res = await fetch(pairApiUrl(), { credentials: "same-origin" });
+        const raw = await res.text();
+        let data = {};
+        try {
+          data = raw ? JSON.parse(raw) : {};
+        } catch (parseErr) {
+          throw new Error(
+            "Bad response from " + pairApiUrl() + " (not JSON). " +
+              (parseErr && parseErr.message ? parseErr.message : parseErr)
+          );
+        }
         if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
 
         const status = (data.status || "unknown").toLowerCase();
