@@ -633,6 +633,12 @@ class RuntimeStore:
             except (TypeError, ValueError):
                 battery_pct = None
         jammed = bool(row["lock_jammed"]) if "lock_jammed" in keys else False
+        bat_eid = None
+        if "ha_battery_entity_id" in keys and row["ha_battery_entity_id"]:
+            bat_eid = str(row["ha_battery_entity_id"])
+        jam_eid = None
+        if "ha_jam_entity_id" in keys and row["ha_jam_entity_id"]:
+            jam_eid = str(row["ha_jam_entity_id"])
         return {
             "door_id": row["door_id"],
             "online": bool(row["online"]),
@@ -650,4 +656,6 @@ class RuntimeStore:
             "door_stuck": stuck,
             "battery_pct": battery_pct,
             "lock_jammed": jammed,
+            "ha_battery_entity_id": bat_eid,
+            "ha_jam_entity_id": jam_eid,
         }

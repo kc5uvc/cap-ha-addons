@@ -494,12 +494,15 @@ class CommandApi:
             from edge.ha.locks import apply_lock_status_overlay, lock_snapshot_for_door
         except Exception:
             return item
+        st0 = item.get("status") or {}
         snap = lock_snapshot_for_door(
             self.data_dir,
             self.replica,
             item["door_id"],
             states_cache=lock_states,
             ha_reachable=ha_reachable,
+            battery_entity_id=st0.get("ha_battery_entity_id"),
+            battery_pct=st0.get("battery_pct"),
         )
         item["ha_lock_entity_id"] = snap.get("ha_lock_entity_id") or item.get(
             "ha_lock_entity_id"

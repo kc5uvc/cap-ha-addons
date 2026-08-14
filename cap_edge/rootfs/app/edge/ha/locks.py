@@ -229,6 +229,8 @@ def lock_snapshot_for_door(
     *,
     states_cache: Optional[Dict[str, str]] = None,
     ha_reachable: Optional[bool] = None,
+    battery_entity_id: Optional[str] = None,
+    battery_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     """HA lock presentation fields for Command / status APIs."""
     entity = _normalize_entity(lock_entity_for_door(replica_conn, door_id))
@@ -259,10 +261,40 @@ def lock_snapshot_for_door(
 
     state = (state or "").strip().lower() or None
     unavailable = state in (None, "unavailable", "unknown", "")
+    online = bool(reachable) and not unavailable
+    battery_pct_ok = False
+    try:
+        if battery_pct is not None and float(battery_pct) == float(battery_pct):
+            battery_pct_ok = True
+    except (TypeError, ValueError):
+        battery_pct_ok = False
+
+    # Native lock still disabled / missing from state after CAP 0.5.0: fall back
+    # to sibling battery (entity state or already-polled %) so Command is not offline.
+    if (not online) and reachable:
+        if battery_pct_ok:
+            online = True
+        elif data_dir is not None:
+            bat = (battery_entity_id or "").strip()
+            if bat:
+                try:
+                    cfg = load_ha_config(data_dir)
+                    if cfg.ready_for_api():
+                        client = HaClient(cfg, timeout=_LOCK_PROBE_TIMEOUT_S)
+                        body, status = client.get_state(bat)
+                        if 200 <= status < 300 and isinstance(body, dict):
+                            bat_state = (
+                                str(body.get("state") or "").strip().lower()
+                            )
+                            if bat_state not in ("", "unavailable", "unknown"):
+                                online = True
+                except Exception:
+                    pass
+
     return {
         "ha_lock_entity_id": entity,
         "ha_lock_state": state,
-        "ha_online": bool(reachable) and not unavailable,
+        "ha_online": online,
         "ha_reachable": bool(reachable),
     }
 
