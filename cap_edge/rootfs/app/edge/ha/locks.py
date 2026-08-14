@@ -34,6 +34,18 @@ def _normalize_entity(entity: str) -> str:
     return entity
 
 
+def _looks_like_cap_access_proxy(attrs: Any) -> bool:
+    """
+    CAP Access CapDoorLock exposes door_id + held_unlocked + deny_all.
+    Calling lock.unlock on that entity calls Edge open, which calls HA again → 500.
+    """
+    if not isinstance(attrs, dict):
+        return False
+    if "door_id" not in attrs:
+        return False
+    return "held_unlocked" in attrs and "deny_all" in attrs
+
+
 def _call_lock_service(
     data_dir,
     replica_conn,
@@ -55,6 +67,20 @@ def _call_lock_service(
         return False, "ha_not_ready", None
 
     client = HaClient(cfg)
+    try:
+        st_body, st_status = client.get_state(entity)
+        if 200 <= st_status < 300 and isinstance(st_body, dict):
+            if _looks_like_cap_access_proxy(st_body.get("attributes")):
+                try:
+                    log(
+                        f"[ha] lock.{service} refused door={door_id} entity={entity} — "
+                        "mapped to CAP Access proxy lock (remap to Z-Wave/Zigbee entity)"
+                    )
+                except Exception:
+                    pass
+                return False, "cap_access_proxy_lock", None
+    except Exception:
+        pass
     body, status = client.call_service(
         "lock",
         service,

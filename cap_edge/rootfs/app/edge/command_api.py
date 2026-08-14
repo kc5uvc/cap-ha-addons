@@ -1004,6 +1004,14 @@ class CommandApi:
                     f"Lock lock {detail}" if acted else f"Lock lock failed ({detail})"
                 )
             if not acted:
+                if detail == "cap_access_proxy_lock":
+                    return {
+                        "error": (
+                            "Door is mapped to a CAP Access lock entity — "
+                            "remap Configure Door to the Z-Wave/Zigbee lock"
+                        ),
+                        "detail": detail,
+                    }, 502
                 return {"error": reason, "detail": detail}, 502
             changed.append(f"lock_{lock_action}")
             snap = lock_snapshot_for_door(self.data_dir, self.replica, door_id)

@@ -307,6 +307,14 @@ class HaClient:
             if not eid.startswith("lock."):
                 continue
             attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
+            # Omit CAP Access CapDoorLock proxies (door_id + held_unlocked + deny_all).
+            # Mapping those in Configure Door deadlocks Edge ↔ HA on unlock.
+            if (
+                "door_id" in attrs
+                and "held_unlocked" in attrs
+                and "deny_all" in attrs
+            ):
+                continue
             name = str(attrs.get("friendly_name") or eid).strip() or eid
             out.append(
                 {
