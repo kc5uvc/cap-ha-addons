@@ -622,6 +622,42 @@ def start_server(
                 self._send(status, resp)
                 return
 
+            if path.startswith("/api/doors/") and path.endswith("/camera/snapshot"):
+                if not self._require_right("command_view"):
+                    return
+                door_id = unquote(
+                    path[len("/api/doors/") : -len("/camera/snapshot")]
+                )
+                raw, status, mime = command_api.get_camera_snapshot_bytes(door_id)
+                if status != 200 or not raw:
+                    self._send(status if status else 404, {"error": "No snapshot"})
+                    return
+                self._send_bytes(200, raw, mime or "image/jpeg")
+                return
+
+            if path.startswith("/api/doors/") and path.endswith("/camera/stream"):
+                if not self._require_right("command_view"):
+                    return
+                door_id = unquote(path[len("/api/doors/") : -len("/camera/stream")])
+                gen = command_api.camera_stream_generator(door_id)
+                if gen is None:
+                    self._send(404, {"error": "No camera"})
+                    return
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type", "multipart/x-mixed-replace; boundary=frame"
+                )
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                try:
+                    for chunk in gen:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except Exception:
+                    pass
+                return
+
             self._send(404, {"error": "Not found"})
 
         def do_PUT(self):
@@ -888,6 +924,23 @@ def start_server(
                 if auth.get("user_id") is not None:
                     body["user_id"] = auth.get("user_id")
                 resp, status = command_api.door_control(door_id, body)
+                self._send(status, resp)
+                return
+
+            if path.startswith("/api/doors/") and path.endswith("/camera/snapshot"):
+                auth = self._require_right("command_interact")
+                if not auth:
+                    return
+                door_id = unquote(
+                    path[len("/api/doors/") : -len("/camera/snapshot")]
+                )
+                resp, status = command_api.capture_camera_snapshot(
+                    door_id,
+                    user_id=auth.get("user_id"),
+                    source="CAP Command",
+                    kind="manual",
+                    upload=True,
+                )
                 self._send(status, resp)
                 return
 

@@ -648,6 +648,8 @@ def main() -> int:
         data_dir=state.data_dir,
         fetch_photo_fn=fetch_session_photo,
     )
+    command.api_base = args.api_base
+    command.ssl_insecure = bool(getattr(args, "insecure", False))
     ha_api.command = command
 
     # Z-Wave battery / jam / keypad notifications (HA WebSocket + REST poll).
@@ -848,6 +850,15 @@ def main() -> int:
                     state.hub.publish(
                         "door.status", {"door_id": door_id, "status": st}
                     )
+                try:
+                    command.schedule_camera_snapshot(
+                        door_id,
+                        user_id=evt.get("user_id"),
+                        source=evt.get("source") or "CAP Edge",
+                        kind="grant",
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
         return resp, status
@@ -990,6 +1001,14 @@ def main() -> int:
                         )
                     except Exception:
                         pass
+                try:
+                    command.schedule_camera_snapshot(
+                        str(door_id),
+                        source=resp.get("source") or "Door Local",
+                        kind=resp.get("kind") or "local_access",
+                    )
+                except Exception:
+                    pass
             else:
                 try:
                     st = state.runtime.get_status(str(door_id))
@@ -1114,6 +1133,60 @@ def main() -> int:
             "edge_token_present": bool(state.get("edge_token")),
             "host_info": host_info,
         }
+        # Compact door status for multi-campus cloud board (ACL filtered in cloud).
+        try:
+            board_doors = []
+            try:
+                rows = state.conn.execute(
+                    """
+                    SELECT door_id, name, door_type, is_active, status_flag,
+                           camera_provider
+                    FROM doors
+                    WHERE status_flag IS NULL OR status_flag != 'deleted'
+                    ORDER BY name, door_id
+                    """
+                ).fetchall()
+            except Exception:
+                rows = state.conn.execute(
+                    """
+                    SELECT door_id, name, door_type, is_active, status_flag
+                    FROM doors
+                    WHERE status_flag IS NULL OR status_flag != 'deleted'
+                    ORDER BY name, door_id
+                    """
+                ).fetchall()
+            for r in rows:
+                did = str(r["door_id"])
+                st = state.runtime.get_status(did) or {}
+                cam = None
+                try:
+                    cam = (r["camera_provider"] or "").strip() or None
+                except Exception:
+                    cam = None
+                board_doors.append(
+                    {
+                        "door_id": did,
+                        "name": r["name"],
+                        "door_type": r["door_type"],
+                        "is_active": bool(r["is_active"]),
+                        "online": st.get("online"),
+                        "unlocked": st.get("unlocked"),
+                        "contact_open": st.get("contact_open"),
+                        "deny_all": st.get("deny_all"),
+                        "held_unlocked": st.get("held_unlocked"),
+                        "battery_pct": st.get("battery_pct"),
+                        "lock_jammed": st.get("lock_jammed"),
+                        "camera_provider": cam,
+                    }
+                )
+            host_info["board_doors"] = board_doors[:200]
+            host_info["ha_bridge_ready"] = bool(
+                host_info.get("ha_locks") is not None
+                or host_info.get("ha_users") is not None
+                or host_info.get("ha_covers") is not None
+            )
+        except Exception:
+            pass
         if base:
             body["reported_base_url"] = base
         applied = state.get("applied_replica_revision")

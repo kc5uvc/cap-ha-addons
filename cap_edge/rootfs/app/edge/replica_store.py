@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS doors (
     stuck_open_seconds INTEGER,
     ha_cover_entity_id TEXT,
     ha_lock_entity_id TEXT,
-    ha_contact_entity_id TEXT
+    ha_contact_entity_id TEXT,
+    camera_provider TEXT,
+    camera_config_json TEXT
 );
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -290,14 +292,29 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
             or len(contact) > 128
         ):
             contact = ""
+        cam_provider = (d.get("camera_provider") or "").strip().lower() or None
+        if cam_provider and cam_provider not in (
+            "synology_ss",
+            "rtsp",
+            "http_snapshot",
+            "ha",
+        ):
+            cam_provider = None
+        cam_cfg = d.get("camera_config_json")
+        if isinstance(cam_cfg, dict):
+            cam_cfg = json.dumps(cam_cfg)
+        elif cam_cfg is not None:
+            cam_cfg = str(cam_cfg)
+        else:
+            cam_cfg = None
         conn.execute(
             """
             INSERT INTO doors(
                 door_id, name, door_type, is_active, status_flag,
                 door_api_key_hash, edge_mode, site_id, customer_id,
                 open_seconds, stuck_open_seconds, ha_cover_entity_id, ha_lock_entity_id,
-                ha_contact_entity_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ha_contact_entity_id, camera_provider, camera_config_json
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 str(d.get("door_id")),
@@ -314,6 +331,8 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 cover or None,
                 lock or None,
                 contact or None,
+                cam_provider,
+                cam_cfg,
             ),
         )
     for u in payload.get("users") or []:

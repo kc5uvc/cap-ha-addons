@@ -332,7 +332,8 @@ class CommandApi:
             doors = self.replica.execute(
                 """
                 SELECT door_id, name, door_type, is_active, status_flag, edge_mode, site_id,
-                       open_seconds, ha_cover_entity_id, ha_lock_entity_id, ha_contact_entity_id
+                       open_seconds, ha_cover_entity_id, ha_lock_entity_id, ha_contact_entity_id,
+                       camera_provider
                 FROM doors
                 WHERE status_flag IS NULL OR status_flag != 'deleted'
                 ORDER BY name, door_id
@@ -343,22 +344,33 @@ class CommandApi:
                 doors = self.replica.execute(
                     """
                     SELECT door_id, name, door_type, is_active, status_flag, edge_mode, site_id,
-                           open_seconds, ha_cover_entity_id
+                           open_seconds, ha_cover_entity_id, ha_lock_entity_id, ha_contact_entity_id
                     FROM doors
                     WHERE status_flag IS NULL OR status_flag != 'deleted'
                     ORDER BY name, door_id
                     """
                 ).fetchall()
             except Exception:
-                doors = self.replica.execute(
-                    """
-                    SELECT door_id, name, door_type, is_active, status_flag, edge_mode, site_id,
-                           open_seconds
-                    FROM doors
-                    WHERE status_flag IS NULL OR status_flag != 'deleted'
-                    ORDER BY name, door_id
-                    """
-                ).fetchall()
+                try:
+                    doors = self.replica.execute(
+                        """
+                        SELECT door_id, name, door_type, is_active, status_flag, edge_mode, site_id,
+                               open_seconds, ha_cover_entity_id
+                        FROM doors
+                        WHERE status_flag IS NULL OR status_flag != 'deleted'
+                        ORDER BY name, door_id
+                        """
+                    ).fetchall()
+                except Exception:
+                    doors = self.replica.execute(
+                        """
+                        SELECT door_id, name, door_type, is_active, status_flag, edge_mode, site_id,
+                               open_seconds
+                        FROM doors
+                        WHERE status_flag IS NULL OR status_flag != 'deleted'
+                        ORDER BY name, door_id
+                        """
+                    ).fetchall()
         statuses = {s["door_id"]: s for s in self.runtime.list_statuses()}
         cover_states: Dict[str, str] = {}
         lock_states: Dict[str, str] = {}
@@ -432,6 +444,11 @@ class CommandApi:
             except (KeyError, IndexError, TypeError):
                 contact = ""
             dtype = str(d["door_type"] or "").upper()
+            cam_provider = None
+            try:
+                cam_provider = (d["camera_provider"] or "").strip().lower() or None
+            except (KeyError, IndexError, TypeError):
+                cam_provider = None
             item = {
                 "door_id": door_id,
                 "name": d["name"],
@@ -445,6 +462,13 @@ class CommandApi:
                 "ha_contact_entity_id": contact or None,
                 "is_cover": dtype == "COVER" or bool(cover),
                 "is_lock": dtype in ("ZWAVE", "ZIGBEE") or bool(lock),
+                "camera_provider": cam_provider,
+                "has_camera": bool(cam_provider),
+                "camera_snapshot_url": (
+                    f"/api/doors/{door_id}/camera/snapshot"
+                    if cam_provider and self._local_snapshot_path(door_id).is_file()
+                    else None
+                ),
             }
             st = statuses.get(door_id)
             if st:
@@ -1158,6 +1182,15 @@ class CommandApi:
         if lock_entity:
             out["ha_lock_entity_id"] = lock_entity
             out["opened_via"] = "ha_lock"
+        try:
+            self.schedule_camera_snapshot(
+                door_id,
+                user_id=effective_uid,
+                source=source,
+                kind="command_open",
+            )
+        except Exception:
+            pass
         return out, 200
 
     def _ha_lock_finished(
@@ -1521,3 +1554,140 @@ class CommandApi:
             return {"error": "Door runtime missing"}, 404
         self.hub.publish("door.status", {"door_id": door_id, "status": st})
         return {"ok": True, "door_id": door_id, "status": st}, 200
+
+    def _local_snapshot_path(self, door_id: str):
+        from pathlib import Path
+
+        root = Path(self.data_dir or ".") / "camera_snapshots"
+        return root / f"{door_id}.jpg"
+
+    def schedule_camera_snapshot(
+        self,
+        door_id: str,
+        *,
+        user_id=None,
+        source: str = "edge",
+        kind: str = "snapshot",
+    ) -> None:
+        """Async still capture — never blocks unlock."""
+
+        def _run() -> None:
+            try:
+                self.capture_camera_snapshot(
+                    door_id,
+                    user_id=user_id,
+                    source=source,
+                    kind=kind,
+                    upload=True,
+                )
+            except Exception as e:
+                print(f"[camera] snapshot failed door={door_id}: {e}", file=sys.stderr)
+
+        threading.Thread(target=_run, daemon=True, name=f"cam-{door_id}").start()
+
+    def capture_camera_snapshot(
+        self,
+        door_id: str,
+        *,
+        user_id=None,
+        source: str = "edge",
+        kind: str = "snapshot",
+        upload: bool = True,
+    ) -> Tuple[Dict[str, Any], int]:
+        from edge.camera import camera_config_from_door_row, grab_snapshot
+
+        try:
+            row = self.replica.execute(
+                """
+                SELECT door_id, camera_provider, camera_config_json
+                FROM doors WHERE door_id = ?
+                """,
+                (door_id,),
+            ).fetchone()
+        except Exception:
+            return {"error": "Camera columns missing — wait for replica"}, 503
+        if not row:
+            return {"error": "Door not found"}, 404
+        provider, cfg = camera_config_from_door_row(row)
+        if not provider:
+            return {"error": "No camera configured"}, 404
+        jpeg, detail = grab_snapshot(
+            provider, cfg, data_dir=self.data_dir, timeout=8.0
+        )
+        if not jpeg:
+            return {"error": f"Snapshot failed: {detail}"}, 502
+        path = self._local_snapshot_path(door_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(jpeg)
+        self.hub.publish(
+            "door.camera",
+            {
+                "door_id": door_id,
+                "snapshot_url": f"/api/doors/{door_id}/camera/snapshot?t={int(time.time())}",
+                "at": time.time(),
+            },
+        )
+        if upload:
+            try:
+                self._upload_snapshot_to_cloud(
+                    door_id, jpeg, user_id=user_id, source=source, kind=kind
+                )
+            except Exception as e:
+                print(f"[camera] upload failed door={door_id}: {e}", file=sys.stderr)
+        return {
+            "ok": True,
+            "door_id": door_id,
+            "bytes": len(jpeg),
+            "detail": detail,
+            "snapshot_url": f"/api/doors/{door_id}/camera/snapshot",
+        }, 200
+
+    def _upload_snapshot_to_cloud(
+        self, door_id: str, jpeg: bytes, *, user_id=None, source: str, kind: str
+    ) -> None:
+        import ssl
+        import urllib.request
+
+        api_base = (getattr(self, "api_base", None) or "").rstrip("/")
+        token = self.get_meta("edge_token") if callable(self.get_meta) else None
+        if not api_base or not token:
+            return
+        url = f"{api_base}/api/board/doors/{door_id}/camera/snapshot"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "image/jpeg",
+            "X-CAP-Source": (source or "edge")[:64],
+            "X-CAP-Kind": (kind or "snapshot")[:64],
+        }
+        if user_id is not None:
+            headers["X-CAP-User-Id"] = str(user_id)
+        req = urllib.request.Request(url, data=jpeg, headers=headers, method="POST")
+        ctx = None
+        if getattr(self, "ssl_insecure", False):
+            ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+            resp.read()
+
+    def get_camera_snapshot_bytes(
+        self, door_id: str
+    ) -> Tuple[Optional[bytes], int, str]:
+        path = self._local_snapshot_path(door_id)
+        if path.is_file():
+            return path.read_bytes(), 200, "image/jpeg"
+        # Force capture once
+        resp, status = self.capture_camera_snapshot(
+            door_id, upload=False, kind="on_demand"
+        )
+        if status != 200:
+            return None, status, "application/json"
+        if path.is_file():
+            return path.read_bytes(), 200, "image/jpeg"
+        return None, 404, "application/json"
+
+    def camera_stream_generator(self, door_id: str):
+        from edge.camera import mjpeg_single_frame_loop
+
+        jpeg, status, _ = self.get_camera_snapshot_bytes(door_id)
+        if status != 200 or not jpeg:
+            return None
+        return mjpeg_single_frame_loop(jpeg, interval_s=1.0)

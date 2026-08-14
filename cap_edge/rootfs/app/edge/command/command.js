@@ -71,6 +71,12 @@
     popHeldBtn: document.getElementById("popHeldBtn"),
     popSyncPinsBtn: document.getElementById("popSyncPinsBtn"),
     popDenyAll: document.getElementById("popDenyAll"),
+    popCamera: document.getElementById("popCamera"),
+    liveModal: document.getElementById("liveModal"),
+    liveTitle: document.getElementById("liveTitle"),
+    liveSub: document.getElementById("liveSub"),
+    liveClose: document.getElementById("liveClose"),
+    liveImg: document.getElementById("liveImg"),
   };
 
   try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch (e) {}
@@ -1634,6 +1640,9 @@
             <div class="actor-meta"></div>
           </div>
         </div>
+        ${(door.has_camera || door.camera_provider) && mode !== "map"
+          ? `<div class="tile-cam"><img alt="" class="tile-cam-img" /></div>`
+          : ""}
         <div class="tile-foot">
           <span class="foot-online" title="${escapeHtml(foot.title)}">${foot.html}</span>
           <span class="foot-status">${escapeHtml(vis.label)}</span>
@@ -1641,6 +1650,13 @@
       </div>
     `;
     tile.querySelector(".door-name").textContent = door.name || door.door_id;
+    const camImg = tile.querySelector(".tile-cam-img");
+    if (camImg) {
+      const snap =
+        door.camera_snapshot_url ||
+        `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`;
+      loadAuthImage(camImg, snap);
+    }
     if (isCommandActor(summary)) {
       paintDoorOperatorAvatar(
         tile.querySelector(".avatar"),
@@ -1947,6 +1963,78 @@
         els.popSub.textContent = `${vis.label} · ${online} · timer ${sec}s`;
       }
     }
+    renderPopoverCamera(door);
+  }
+
+  function renderPopoverCamera(door) {
+    const slot = els.popCamera;
+    if (!slot) return;
+    if (!door || (!door.has_camera && !door.camera_provider)) {
+      slot.className = "camera-slot muted";
+      slot.textContent = "No camera";
+      return;
+    }
+    const snap =
+      door.camera_snapshot_url ||
+      `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`;
+    slot.className = "camera-slot";
+    slot.innerHTML = `
+      <img alt="Snapshot" data-cam-src="${escapeHtml(snap)}" />
+      <div class="cam-actions">
+        <button type="button" class="btn ghost" data-cam-live="1">Live view</button>
+        <button type="button" class="btn ghost" data-cam-snap="1">Snapshot</button>
+      </div>
+    `;
+    const img = slot.querySelector("img");
+    loadAuthImage(img, snap);
+    const liveBtn = slot.querySelector("[data-cam-live]");
+    const snapBtn = slot.querySelector("[data-cam-snap]");
+    if (liveBtn) {
+      liveBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openLiveView(door);
+      });
+    }
+    if (snapBtn) {
+      snapBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await api(`/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          const url = `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot?t=${Date.now()}`;
+          door.camera_snapshot_url = url;
+          loadAuthImage(img, url);
+        } catch (err) {
+          alert(err.message || "Snapshot failed");
+        }
+      });
+    }
+  }
+
+  async function loadAuthImage(img, url) {
+    if (!img || !url || !token()) return;
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token()}`, Accept: "image/*" },
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (img._blobUrl) URL.revokeObjectURL(img._blobUrl);
+      img._blobUrl = URL.createObjectURL(blob);
+      img.src = img._blobUrl;
+    } catch (e) { /* ignore */ }
+  }
+
+  async function openLiveView(door) {
+    if (!door || !els.liveModal) return;
+    if (els.liveTitle) els.liveTitle.textContent = door.name || door.door_id;
+    if (els.liveSub) els.liveSub.textContent = "Live view";
+    const streamUrl = `/api/doors/${encodeURIComponent(door.door_id)}/camera/stream`;
+    await loadAuthImage(els.liveImg, streamUrl);
+    els.liveModal.classList.remove("hidden");
   }
 
   async function openPopover(doorId) {
@@ -2240,6 +2328,17 @@
         } else ensureCommandActorPhoto(door.summary);
         applyDoorUpdate(door);
       }
+    }
+    if (evt.type === "door.camera") {
+      const p = evt.payload || {};
+      const door = p.door_id ? state.doors.get(p.door_id) : null;
+      if (door) {
+        door.camera_snapshot_url = p.snapshot_url || door.camera_snapshot_url;
+        door.has_camera = true;
+        if (state.popDoorId === door.door_id) renderPopoverCamera(door);
+        patchDoorTile(door);
+      }
+      return;
     }
     if (evt.type === "command.layout" || evt.type === "command.layouts") {
       return;
@@ -2594,6 +2693,16 @@
     els.popover.classList.add("hidden");
     state.popDoorId = null;
   });
+  if (els.liveClose) {
+    els.liveClose.addEventListener("click", () => {
+      if (els.liveModal) els.liveModal.classList.add("hidden");
+    });
+  }
+  if (els.liveModal) {
+    els.liveModal.addEventListener("click", (e) => {
+      if (e.target === els.liveModal) els.liveModal.classList.add("hidden");
+    });
+  }
   els.popover.addEventListener("click", (e) => {
     if (e.target === els.popover) {
       els.popover.classList.add("hidden");

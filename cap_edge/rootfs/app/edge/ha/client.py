@@ -35,6 +35,43 @@ class HaClient:
             path = "/" + path
         return base + path
 
+    def request_bytes(
+        self,
+        method: str,
+        path: str,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[bytes], int, str]:
+        """Binary GET/POST (e.g. camera_proxy). Returns (bytes|None, status, content_type)."""
+        data = None
+        headers = self._headers()
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+        else:
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+            headers["Accept"] = "image/jpeg,image/*,*/*"
+        req = urllib.request.Request(
+            self._url(path),
+            data=data,
+            headers=headers,
+            method=method.upper(),
+        )
+        try:
+            with urllib.request.urlopen(
+                req, timeout=self.timeout, context=self._ssl_context()
+            ) as resp:
+                raw = resp.read()
+                status = int(getattr(resp, "status", 200) or 200)
+                ctype = resp.headers.get("Content-Type") or "application/octet-stream"
+                return raw, status, ctype
+        except urllib.error.HTTPError as e:
+            try:
+                e.read()
+            except Exception:
+                pass
+            return None, int(e.code), ""
+        except Exception:
+            return None, 0, ""
+
     def request(
         self,
         method: str,

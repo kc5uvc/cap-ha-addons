@@ -172,13 +172,28 @@
           <input type="checkbox" disabled />
         </label>
       </div>
-      <div class="camera-slot muted">Camera — coming soon</div>
+      <div id="popCamera" class="camera-slot muted">No camera</div>
       <h3 class="pop-h">Last 5 at this door</h3>
       <ul id="popRecent" class="recent-list"></ul>
       <button type="button" id="popOpenBtn" class="btn ghost wide">Open briefly (door timer)</button>
     </div>
   </div>
 
-  <script src="command.js?v=0.7.77"></script>
+  <div id="liveModal" class="popover-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="popover live-popover">
+      <header>
+        <div>
+          <h2 id="liveTitle">Live view</h2>
+          <p class="muted" id="liveSub">Camera</p>
+        </div>
+        <button type="button" id="liveClose" class="btn icon" aria-label="Close">✕</button>
+      </header>
+      <div class="live-body">
+        <img id="liveImg" alt="Live view" />
+      </div>
+    </div>
+  </div>
+
+  <script src="command.js?v=0.7.78"></script>
 </body>
 </html>
