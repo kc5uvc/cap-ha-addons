@@ -1,6 +1,7 @@
 """LAN Command-floor handlers: doors, layout, recent events, SSE hub."""
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -547,11 +548,18 @@ class CommandApi:
         except Exception:
             return item
         pepper = load_edge_pepper(self.data_dir)
+        door_id = item["door_id"]
+        deny = False
+        try:
+            deny = bool(self.runtime.is_deny_all(door_id))
+        except Exception:
+            deny = bool((item.get("status") or {}).get("deny_all"))
         info = door_usercode_sync_info(
             self.replica,
-            item["door_id"],
+            door_id,
             pepper=pepper,
             data_dir=self.data_dir,
+            deny_all=deny,
         )
         st = dict(item.get("status") or {})
         st["usercode_sync_stale"] = bool(info.get("stale"))
@@ -564,9 +572,89 @@ class CommandApi:
             "supported": info.get("supported"),
             "ha_ready": info.get("ha_ready"),
             "note": info.get("note"),
+            "deny_all": info.get("deny_all"),
         }
         item["status"] = st
         return item
+
+    def _queue_lock_usercode_reconcile(self, door_id: str, *, deny_all: bool) -> None:
+        """Background clear/restore CAP PINs after Deny all toggle (Z-Wave)."""
+        if self.data_dir is None:
+            return
+        try:
+            from edge.ha.locks import lock_entity_for_door
+            from edge.ha.usercode_sync import (
+                load_edge_pepper,
+                reconcile_door_usercodes,
+            )
+        except Exception as e:
+            print(f"[usercode] deny_all import failed: {e}", file=sys.stderr)
+            return
+        pepper = load_edge_pepper(self.data_dir)
+        if not pepper:
+            return
+        row = self.replica.execute(
+            """
+            SELECT door_id, name, door_type, ha_lock_entity_id, site_id
+            FROM doors WHERE door_id = ?
+            """,
+            (door_id,),
+        ).fetchone()
+        if not row:
+            return
+        lock = ""
+        try:
+            lock = str(row["ha_lock_entity_id"] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            lock = ""
+        if not lock:
+            lock = lock_entity_for_door(self.replica, door_id)
+        if not lock.lower().startswith("lock."):
+            return
+        if str(row["door_type"] or "").upper() == "ZIGBEE":
+            return
+        door = {
+            "door_id": str(row["door_id"]),
+            "name": row["name"],
+            "door_type": str(row["door_type"] or "").upper(),
+            "ha_lock_entity_id": lock,
+            "site_id": row["site_id"],
+        }
+
+        def _run() -> None:
+            try:
+                summary = reconcile_door_usercodes(
+                    self.replica,
+                    self.data_dir,
+                    door,
+                    pepper,
+                    deny_all=deny_all,
+                )
+                sets = int(summary.get("set") or 0)
+                cleared = int(summary.get("cleared") or 0)
+                errors = int(summary.get("errors") or 0)
+                if sets or cleared or errors:
+                    print(
+                        f"[usercode] deny_all={int(deny_all)} door={door_id} "
+                        f"set={sets} cleared={cleared} errors={errors}",
+                        file=sys.stderr,
+                    )
+                # Refresh Command badge / PIN counts after clear or restore.
+                try:
+                    item = {
+                        "door_id": door_id,
+                        "is_lock": True,
+                        "status": self.runtime.get_status(door_id) or {},
+                    }
+                    item = self._enrich_usercode_sync(item)
+                    st = item.get("status") or {}
+                    self.hub.publish("door.status", {"door_id": door_id, "status": st})
+                except Exception:
+                    pass
+            except Exception as exc:
+                print(f"[usercode] deny_all reconcile failed: {exc}", file=sys.stderr)
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def door_usercode_sync(
         self, door_id: str
@@ -615,14 +703,16 @@ class CommandApi:
             "ha_lock_entity_id": lock,
             "site_id": row["site_id"],
         }
+        deny = bool(self.runtime.is_deny_all(door_id))
         summary = reconcile_door_usercodes(
-            self.replica, self.data_dir, door, pepper
+            self.replica, self.data_dir, door, pepper, deny_all=deny
         )
         info = door_usercode_sync_info(
             self.replica,
             door_id,
             pepper=pepper,
             data_dir=self.data_dir,
+            deny_all=deny,
         )
         st = self.runtime.get_status(door_id) or {}
         st = dict(st)
@@ -636,6 +726,7 @@ class CommandApi:
             "supported": info.get("supported"),
             "ha_ready": info.get("ha_ready"),
             "note": info.get("note"),
+            "deny_all": info.get("deny_all"),
         }
         self.hub.publish("door.status", {"door_id": door_id, "status": st})
         return {
@@ -1249,6 +1340,14 @@ class CommandApi:
             }
             self.event_enqueue(evt)
             self.record_access_for_command(evt)
+            # Z-Wave: clear CAP keypad codes on, restore them off (slot 1 untouched).
+            try:
+                from edge.ha.locks import lock_entity_for_door
+
+                if lock_entity_for_door(self.replica, door_id):
+                    self._queue_lock_usercode_reconcile(door_id, deny_all=deny)
+            except Exception:
+                pass
 
         if not changed:
             return {"error": "No control fields (cover_action, lock_action, held_unlocked, deny_all)"}, 400

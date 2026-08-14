@@ -284,10 +284,12 @@ def door_usercode_sync_info(
     *,
     pepper: Optional[bytes] = None,
     data_dir=None,
+    deny_all: bool = False,
 ) -> Dict[str, Any]:
     """
     Status for Command / force-sync UI. Never includes PIN plaintext.
     When pepper is provided, desired/synced counts reflect live ACL window.
+    When deny_all is True, desired PINs are empty (codes should be cleared from lock).
     """
     door_id = str(door_id)
     info: Dict[str, Any] = {
@@ -299,6 +301,7 @@ def door_usercode_sync_info(
         "slots_used": 0,
         "ha_ready": False,
         "supported": False,
+        "deny_all": bool(deny_all),
     }
     entity = lock_entity_for_door(conn, door_id)
     if not entity.lower().startswith("lock."):
@@ -352,18 +355,31 @@ def door_usercode_sync_info(
 
     if pepper and info.get("supported"):
         site_tz = _site_tz(conn, site_id)
-        desired = _desired_pin_users(conn, door_id, site_tz, pepper)
-        info["desired"] = len(desired)
-        info["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
-        current = _load_slots(conn, door_id)
-        pending = 0
-        for uid, want in desired.items():
-            prev = current.get(uid)
-            if not prev or not prev.get("last_sync_ok") or prev.get("code_fp") != want["code_fp"]:
-                pending += 1
-        info["pending"] = pending
-        if pending or failed or info["missing_wrap"]:
-            info["stale"] = True
+        if deny_all:
+            # Deny all: no CAP codes should remain on the lock (slot 1 / master untouched).
+            desired = {}
+            info["desired"] = 0
+            info["missing_wrap"] = 0
+            info["pending"] = synced + failed
+            if info["pending"] or failed:
+                info["stale"] = True
+        else:
+            desired = _desired_pin_users(conn, door_id, site_tz, pepper)
+            info["desired"] = len(desired)
+            info["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
+            current = _load_slots(conn, door_id)
+            pending = 0
+            for uid, want in desired.items():
+                prev = current.get(uid)
+                if (
+                    not prev
+                    or not prev.get("last_sync_ok")
+                    or prev.get("code_fp") != want["code_fp"]
+                ):
+                    pending += 1
+            info["pending"] = pending
+            if pending or failed or info["missing_wrap"]:
+                info["stale"] = True
     else:
         if failed:
             info["stale"] = True
@@ -378,8 +394,14 @@ def reconcile_door_usercodes(
     pepper: bytes,
     *,
     client: Optional[HaClient] = None,
+    deny_all: bool = False,
 ) -> Dict[str, Any]:
-    """Reconcile one lock door. Returns summary counts (no secrets)."""
+    """Reconcile one lock door. Returns summary counts (no secrets).
+
+    When deny_all is True, desired set is empty so all CAP-managed slots are cleared
+    (slot 1 / master is never written by CAP). Turning deny_all off restores via a
+    normal reconcile with ACL+schedule desired set.
+    """
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
     dtype = str(door.get("door_type") or "").upper()
@@ -391,6 +413,7 @@ def reconcile_door_usercodes(
         "errors": 0,
         "skipped_no_slot": 0,
         "missing_wrap": 0,
+        "deny_all": bool(deny_all),
     }
     if not entity.lower().startswith("lock."):
         return summary
@@ -405,8 +428,12 @@ def reconcile_door_usercodes(
         return summary
     ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
     site_tz = _site_tz(conn, door.get("site_id"))
-    summary["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
-    desired = _desired_pin_users(conn, door_id, site_tz, pepper)
+    if deny_all:
+        desired = {}
+        summary["missing_wrap"] = 0
+    else:
+        summary["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
+        desired = _desired_pin_users(conn, door_id, site_tz, pepper)
     current = _load_slots(conn, door_id)
     used = _used_slots(current)
 
@@ -475,7 +502,11 @@ def reconcile_door_usercodes(
 
 
 def reconcile_all_lock_usercodes(
-    conn, data_dir, pepper: Optional[bytes]
+    conn,
+    data_dir,
+    pepper: Optional[bytes],
+    *,
+    deny_all_fn=None,
 ) -> List[Dict[str, Any]]:
     if not pepper:
         return []
@@ -489,9 +520,20 @@ def reconcile_all_lock_usercodes(
     results = []
     for door in doors:
         try:
+            deny = False
+            if callable(deny_all_fn):
+                try:
+                    deny = bool(deny_all_fn(str(door.get("door_id"))))
+                except Exception:
+                    deny = False
             results.append(
                 reconcile_door_usercodes(
-                    conn, data_dir, door, pepper, client=client
+                    conn,
+                    data_dir,
+                    door,
+                    pepper,
+                    client=client,
+                    deny_all=deny,
                 )
             )
         except Exception as exc:

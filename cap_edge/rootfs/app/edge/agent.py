@@ -389,7 +389,12 @@ def run_usercode_reconcile(state: State) -> None:
     except Exception as e:
         print(f"[usercode] import failed: {e}", file=sys.stderr)
         return
-    results = reconcile_all_lock_usercodes(state.conn, state.data_dir, pepper)
+    results = reconcile_all_lock_usercodes(
+        state.conn,
+        state.data_dir,
+        pepper,
+        deny_all_fn=state.runtime.is_deny_all,
+    )
     for r in results or []:
         door_id = r.get("door_id")
         if not door_id:

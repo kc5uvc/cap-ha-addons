@@ -8,7 +8,7 @@
   <link rel="icon" href="brand/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="brand/favicon-32.png" sizes="32x32" />
   <link rel="apple-touch-icon" href="brand/favicon.png" />
-  <link rel="stylesheet" href="command.css?v=0.7.72" />
+  <link rel="stylesheet" href="command.css?v=0.7.73" />
 </head>
 <body>
   <div id="gate" class="gate">
@@ -164,8 +164,8 @@
           <span>Deny all access</span>
           <input type="checkbox" id="popDenyAll" />
         </label>
-        <p class="muted" style="margin:0;font-size:0.75rem;">
-          Deny all blocks badge/PIN at this door. REX and master override codes (when added) still work.
+        <p id="popDenyHint" class="muted" style="margin:0;font-size:0.75rem;">
+          Deny all blocks badge/PIN and remote unlock at this door. On Z-Wave locks it also clears CAP keypad codes (master / slot 1 left alone) and restores them when turned off.
         </p>
         <label class="toggle disabled" title="Coming soon">
           <span>Motion</span>
@@ -179,6 +179,6 @@
     </div>
   </div>
 
-  <script src="command.js?v=0.7.72"></script>
+  <script src="command.js?v=0.7.73"></script>
 </body>
 </html>
