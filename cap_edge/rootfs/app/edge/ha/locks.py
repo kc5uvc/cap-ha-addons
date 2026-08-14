@@ -1,10 +1,15 @@
 """Unlock/lock HA lock entities mapped from CAP doors (Z-Wave / Zigbee)."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+import threading
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from edge.ha.client import HaClient
 from edge.ha.config import load_ha_config
+
+# HA REST awaits Z-Wave ACK; keep Command snappy and finish in the background.
+_LOCK_SERVICE_TIMEOUT_S = 45.0
+_LOCK_PROBE_TIMEOUT_S = 2.5
 
 
 def lock_entity_for_door(replica_conn, door_id: str) -> str:
@@ -53,10 +58,14 @@ def _call_lock_service(
     service: str,
     *,
     log=print,
+    timeout: float = _LOCK_SERVICE_TIMEOUT_S,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     entity = _normalize_entity(lock_entity_for_door(replica_conn, door_id))
     if not entity:
         return False, "no_lock", None
+    # CapDoorLock naming — refuse without waiting on HA.
+    if entity.startswith("lock.cap_"):
+        return False, "cap_access_proxy_lock", None
 
     cfg = load_ha_config(data_dir)
     if not cfg.ready_for_api():
@@ -66,9 +75,9 @@ def _call_lock_service(
             pass
         return False, "ha_not_ready", None
 
-    client = HaClient(cfg)
+    probe = HaClient(cfg, timeout=_LOCK_PROBE_TIMEOUT_S)
     try:
-        st_body, st_status = client.get_state(entity)
+        st_body, st_status = probe.get_state(entity)
         if 200 <= st_status < 300 and isinstance(st_body, dict):
             if _looks_like_cap_access_proxy(st_body.get("attributes")):
                 try:
@@ -81,6 +90,8 @@ def _call_lock_service(
                 return False, "cap_access_proxy_lock", None
     except Exception:
         pass
+
+    client = HaClient(cfg, timeout=float(timeout))
     body, status = client.call_service(
         "lock",
         service,
@@ -107,6 +118,57 @@ def _call_lock_service(
     except Exception:
         pass
     return True, entity, body if isinstance(body, dict) else {}
+
+
+def queue_lock_service(
+    data_dir,
+    replica_conn,
+    door_id: str,
+    service: str,
+    *,
+    log=print,
+    on_done: Optional[Callable[[bool, str, Optional[Dict[str, Any]]], None]] = None,
+) -> Tuple[bool, str]:
+    """
+    Start HA lock.lock / lock.unlock in a daemon thread.
+
+    Returns (accepted, detail). accepted=True means the call was queued (not that
+    Z-Wave finished). Callers should paint optimistic locking/unlocking UI.
+    """
+    entity = _normalize_entity(lock_entity_for_door(replica_conn, door_id))
+    if not entity:
+        return False, "no_lock"
+    if entity.startswith("lock.cap_"):
+        return False, "cap_access_proxy_lock"
+
+    cfg = load_ha_config(data_dir)
+    if not cfg.ready_for_api():
+        return False, "ha_not_ready"
+
+    def _run() -> None:
+        acted, detail, body = _call_lock_service(
+            data_dir,
+            replica_conn,
+            door_id,
+            service,
+            log=log,
+            timeout=_LOCK_SERVICE_TIMEOUT_S,
+        )
+        if on_done is not None:
+            try:
+                on_done(acted, detail, body)
+            except Exception as e:
+                try:
+                    log(f"[ha] lock.{service} on_done error door={door_id}: {e}")
+                except Exception:
+                    pass
+
+    threading.Thread(
+        target=_run,
+        name=f"ha-lock-{service}-{door_id}",
+        daemon=True,
+    ).start()
+    return True, entity
 
 
 def unlock_ha_lock(
@@ -148,16 +210,11 @@ def fetch_lock_states(data_dir) -> Tuple[Dict[str, str], bool]:
         cfg = load_ha_config(data_dir)
         if not cfg.ready_for_api():
             return {}, False
-        client = HaClient(cfg)
-        locks, status = client.list_lock_entities()
+        # Status only — never open entity-registry WebSocket here.
+        client = HaClient(cfg, timeout=5.0)
+        out, status = client.list_domain_state_map("lock")
         if status < 200 or status >= 300:
             return {}, False
-        out: Dict[str, str] = {}
-        for row in locks:
-            eid = str((row or {}).get("entity_id") or "").strip()
-            st = str((row or {}).get("state") or "").strip().lower()
-            if eid:
-                out[eid] = st or "unknown"
         return out, True
 
     from edge.ha.state_cache import get_or_fetch

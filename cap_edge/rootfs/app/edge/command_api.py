@@ -700,18 +700,18 @@ class CommandApi:
         except Exception as e:
             print(f"[command] ha cover open error door={door_id}: {e}", flush=True)
         try:
-            from edge.ha.locks import lock_entity_for_door, unlock_ha_lock
+            from edge.ha.locks import lock_entity_for_door, queue_lock_service
 
             lock_mapped = bool(lock_entity_for_door(self.replica, door_id))
             if lock_mapped and self.data_dir is not None:
-                acted, detail, _body = unlock_ha_lock(
-                    self.data_dir, self.replica, door_id
+                accepted, detail = queue_lock_service(
+                    self.data_dir, self.replica, door_id, "unlock", log=print
                 )
-                if acted:
+                if accepted:
                     lock_entity = detail
                 else:
                     print(
-                        f"[command] ha lock unlock failed door={door_id} detail={detail}",
+                        f"[command] ha lock unlock queue failed door={door_id} detail={detail}",
                         flush=True,
                     )
         except Exception as e:
@@ -875,6 +875,79 @@ class CommandApi:
             out["opened_via"] = "ha_lock"
         return out, 200
 
+    def _ha_lock_finished(
+        self,
+        door_id: str,
+        row,
+        lock_action: str,
+        acted: bool,
+        detail: str,
+        body: Optional[Dict[str, Any]],
+        *,
+        source: str,
+        default_hint: str,
+    ) -> None:
+        """Background HA lock call finished — audit + push true state to Command."""
+        body = body or {}
+        try:
+            from edge.ha.locks import apply_lock_status_overlay, lock_snapshot_for_door
+        except Exception as e:
+            print(f"[command] ha lock finish import error door={door_id}: {e}", flush=True)
+            return
+
+        st = self.runtime.get_status(door_id) or {}
+        snap = lock_snapshot_for_door(self.data_dir, self.replica, door_id)
+        if acted:
+            if not snap.get("ha_lock_state"):
+                snap = dict(snap)
+                snap["ha_lock_state"] = (
+                    "unlocked" if lock_action == "unlock" else "locked"
+                )
+                snap["ha_online"] = True
+                snap["ha_reachable"] = True
+            st = apply_lock_status_overlay(st, snap)
+            kind = "remote_open" if lock_action == "unlock" else "lock"
+            reason = f"Lock {lock_action} {detail}"
+            evt = {
+                "door_id": door_id,
+                "door_name": row["name"] if row is not None else door_id,
+                "granted": True,
+                "reason": reason,
+                "user_hint": body.get("user_hint") or default_hint,
+                "source": source,
+                "duration_ms": 0,
+                "customer_id": row["customer_id"] if row is not None else None,
+                "site_id": row["site_id"] if row is not None else None,
+                "kind": kind,
+                "ha_lock_entity_id": detail,
+            }
+            try:
+                self.event_enqueue(evt)
+                self.record_access_for_command(evt)
+            except Exception as e:
+                print(f"[command] ha lock event error door={door_id}: {e}", flush=True)
+        else:
+            print(
+                f"[command] ha lock {lock_action} failed door={door_id} detail={detail}",
+                flush=True,
+            )
+            # Prefer live HA state so UI does not stick on unlocking…
+            if snap.get("ha_lock_state"):
+                st = apply_lock_status_overlay(st, snap)
+            else:
+                snap = {
+                    "ha_lock_entity_id": detail if detail and "." in str(detail) else None,
+                    "ha_lock_state": "locked" if lock_action == "unlock" else "unlocked",
+                    "ha_online": False,
+                    "ha_reachable": False,
+                }
+                st = apply_lock_status_overlay(st, snap)
+
+        try:
+            self.hub.publish("door.status", {"door_id": door_id, "status": st})
+        except Exception as e:
+            print(f"[command] ha lock status publish error door={door_id}: {e}", flush=True)
+
     def door_control(
         self, door_id: str, body: Dict[str, Any]
     ) -> Tuple[Dict[str, Any], int]:
@@ -977,9 +1050,7 @@ class CommandApi:
                 from edge.ha.locks import (
                     apply_lock_status_overlay,
                     lock_entity_for_door,
-                    lock_ha_lock,
-                    lock_snapshot_for_door,
-                    unlock_ha_lock,
+                    queue_lock_service,
                 )
             except Exception as e:
                 return {"error": f"HA lock unavailable: {e}"}, 500
@@ -987,23 +1058,40 @@ class CommandApi:
                 return {"error": "Door has no HA lock mapped"}, 400
             if self.data_dir is None:
                 return {"error": "HA data dir missing"}, 500
-            if lock_action == "unlock":
-                acted, detail, _body = unlock_ha_lock(
-                    self.data_dir, self.replica, door_id
+
+            # HA REST blocks until Z-Wave finishes (often 30–90s). Queue the call
+            # and return optimistic locking/unlocking so Command stays interactive.
+            row_snap = {
+                "name": row["name"],
+                "customer_id": row["customer_id"],
+                "site_id": row["site_id"],
+            }
+            body_snap = dict(body or {})
+            action_snap = lock_action
+            source_snap = source
+            hint_snap = default_hint
+
+            def _on_lock_done(acted, d, _b, _door=door_id):
+                self._ha_lock_finished(
+                    _door,
+                    row_snap,
+                    action_snap,
+                    acted,
+                    d,
+                    body_snap,
+                    source=source_snap,
+                    default_hint=hint_snap,
                 )
-                kind = "remote_open"
-                reason = (
-                    f"Lock unlock {detail}" if acted else f"Lock unlock failed ({detail})"
-                )
-            else:
-                acted, detail, _body = lock_ha_lock(
-                    self.data_dir, self.replica, door_id
-                )
-                kind = "lock"
-                reason = (
-                    f"Lock lock {detail}" if acted else f"Lock lock failed ({detail})"
-                )
-            if not acted:
+
+            accepted, detail = queue_lock_service(
+                self.data_dir,
+                self.replica,
+                door_id,
+                lock_action,
+                log=print,
+                on_done=_on_lock_done,
+            )
+            if not accepted:
                 if detail == "cap_access_proxy_lock":
                     return {
                         "error": (
@@ -1012,38 +1100,22 @@ class CommandApi:
                         ),
                         "detail": detail,
                     }, 502
-                return {"error": reason, "detail": detail}, 502
+                return {
+                    "error": f"Lock {lock_action} failed ({detail})",
+                    "detail": detail,
+                }, 502
+
             changed.append(f"lock_{lock_action}")
-            snap = lock_snapshot_for_door(self.data_dir, self.replica, door_id)
-            if not snap.get("ha_lock_state"):
-                snap = dict(snap)
-                snap["ha_lock_state"] = (
-                    "unlocking" if lock_action == "unlock" else "locking"
-                )
-                snap["ha_online"] = True
-                snap["ha_reachable"] = True
-            else:
-                snap = dict(snap)
-                if lock_action == "unlock" and snap.get("ha_lock_state") == "locked":
-                    snap["ha_lock_state"] = "unlocking"
-                if lock_action == "lock" and snap.get("ha_lock_state") == "unlocked":
-                    snap["ha_lock_state"] = "locking"
-            st = apply_lock_status_overlay(st, snap)
-            evt = {
-                "door_id": door_id,
-                "door_name": row["name"],
-                "granted": True,
-                "reason": reason,
-                "user_hint": body.get("user_hint") or default_hint,
-                "source": source,
-                "duration_ms": 0,
-                "customer_id": row["customer_id"],
-                "site_id": row["site_id"],
-                "kind": kind,
+            snap = {
                 "ha_lock_entity_id": detail,
+                "ha_lock_state": (
+                    "unlocking" if lock_action == "unlock" else "locking"
+                ),
+                "ha_online": True,
+                "ha_reachable": True,
             }
-            self.event_enqueue(evt)
-            self.record_access_for_command(evt)
+            st = apply_lock_status_overlay(st, snap)
+            # Access event + final state published when HA/Z-Wave finishes.
 
         if "held_unlocked" in body and "cover_action" not in body and "lock_action" not in body:
             held = bool(body.get("held_unlocked"))
@@ -1088,6 +1160,9 @@ class CommandApi:
             return {"error": "No control fields (cover_action, lock_action, held_unlocked, deny_all)"}, 400
 
         # Re-enrich cover/lock presentation after any control change.
+        # Skip lock re-fetch when we just queued HA lock — keep optimistic
+        # locking/unlocking until the background call finishes.
+        lock_queued = any(str(c).startswith("lock_") for c in changed)
         try:
             from edge.ha.covers import cover_entity_for_door
 
@@ -1101,19 +1176,20 @@ class CommandApi:
                 st = item.get("status") or st
         except Exception:
             pass
-        try:
-            from edge.ha.locks import lock_entity_for_door
+        if not lock_queued:
+            try:
+                from edge.ha.locks import lock_entity_for_door
 
-            if lock_entity_for_door(self.replica, door_id):
-                item = {
-                    "door_id": door_id,
-                    "is_lock": True,
-                    "status": st,
-                }
-                item = self._enrich_lock_door(item)
-                st = item.get("status") or st
-        except Exception:
-            pass
+                if lock_entity_for_door(self.replica, door_id):
+                    item = {
+                        "door_id": door_id,
+                        "is_lock": True,
+                        "status": st,
+                    }
+                    item = self._enrich_lock_door(item)
+                    st = item.get("status") or st
+            except Exception:
+                pass
 
         self.hub.publish("door.status", {"door_id": door_id, "status": st})
         return {"ok": True, "door_id": door_id, "status": st, "changed": changed}, 200

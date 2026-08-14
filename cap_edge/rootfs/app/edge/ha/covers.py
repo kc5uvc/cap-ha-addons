@@ -125,16 +125,10 @@ def fetch_cover_states(data_dir) -> Tuple[Dict[str, str], bool]:
         cfg = load_ha_config(data_dir)
         if not cfg.ready_for_api():
             return {}, False
-        client = HaClient(cfg)
-        covers, status = client.list_cover_entities()
+        client = HaClient(cfg, timeout=5.0)
+        out, status = client.list_domain_state_map("cover")
         if status < 200 or status >= 300:
             return {}, False
-        out: Dict[str, str] = {}
-        for c in covers:
-            eid = str((c or {}).get("entity_id") or "").strip()
-            st = str((c or {}).get("state") or "").strip().lower()
-            if eid:
-                out[eid] = st or "unknown"
         return out, True
 
     from edge.ha.state_cache import get_or_fetch

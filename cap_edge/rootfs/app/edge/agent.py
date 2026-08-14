@@ -776,9 +776,11 @@ def main() -> int:
                 except Exception as e:
                     print(f"[ha] cover on grant failed: {e}", file=sys.stderr)
                 try:
-                    from edge.ha.locks import unlock_ha_lock
+                    from edge.ha.locks import queue_lock_service
 
-                    unlock_ha_lock(state.data_dir, state.conn, door_id)
+                    queue_lock_service(
+                        state.data_dir, state.conn, door_id, "unlock", log=print
+                    )
                 except Exception as e:
                     print(f"[ha] lock unlock on grant failed: {e}", file=sys.stderr)
                 # Board already pulsed on grant — do not queue a second strike.

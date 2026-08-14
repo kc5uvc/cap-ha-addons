@@ -224,6 +224,27 @@ class HaClient:
             return [x for x in body["data"] if isinstance(x, dict)], status
         return [], status
 
+    def list_domain_state_map(self, domain: str) -> Tuple[Dict[str, str], int]:
+        """
+        entity_id → state for one HA domain (lock/cover/binary_sensor/…).
+        Status path only — does not open the entity-registry WebSocket.
+        """
+        prefix = (domain or "").strip().lower()
+        if not prefix:
+            return {}, 400
+        if not prefix.endswith("."):
+            prefix = prefix + "."
+        states, status = self.list_states()
+        if status < 200 or status >= 300:
+            return {}, status
+        out: Dict[str, str] = {}
+        for st in states:
+            eid = str((st or {}).get("entity_id") or "").strip()
+            if not eid.startswith(prefix):
+                continue
+            out[eid] = str((st or {}).get("state") or "").strip().lower() or "unknown"
+        return out, status
+
     def get_state(self, entity_id: str) -> Tuple[Dict[str, Any], int]:
         """GET /api/states/<entity_id> — single entity."""
         eid = (entity_id or "").strip()
@@ -297,18 +318,22 @@ class HaClient:
         return out, status
 
     def _entity_platforms(self) -> Dict[str, str]:
-        """Cached entity_id → HA integration platform (empty if WS unavailable)."""
-        cached = getattr(self, "_entity_platforms_cache", None)
-        if cached is not None:
-            return cached
-        try:
-            from edge.ha.ws_registry import fetch_entity_platforms
+        """Process-cached entity_id → integration platform (picker / phone-home)."""
+        from edge.ha.state_cache import get_or_fetch
 
-            cached = fetch_entity_platforms(self.cfg, timeout=self.timeout)
-        except Exception:
-            cached = {}
-        self._entity_platforms_cache = cached if isinstance(cached, dict) else {}
-        return self._entity_platforms_cache
+        key = ("platforms", (self.cfg.base_url or "").rstrip("/"))
+
+        def _fetch() -> Dict[str, str]:
+            try:
+                from edge.ha.ws_registry import fetch_entity_platforms
+
+                raw = fetch_entity_platforms(self.cfg, timeout=min(8.0, float(self.timeout)))
+            except Exception:
+                raw = {}
+            return raw if isinstance(raw, dict) else {}
+
+        # Registry rarely changes; avoid WS on every door-list poll.
+        return get_or_fetch(key, _fetch, ttl_s=300.0)
 
     def list_lock_entities(self) -> Tuple[List[Dict[str, Any]], int]:
         """Sorted lock.* entities from HA states (Z-Wave / Zigbee), with state."""
