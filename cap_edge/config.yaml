@@ -1,0 +1,32 @@
+# CAP Edge — Home Assistant OS Supervisor add-on
+name: CAP Edge
+version: "0.7.59"
+slug: cap_edge
+description: >
+  CAP site Edge agent for Home Assistant OS. Phones home to CAP Cloud, serves
+  local unlock / Command, and bridges to HA over REST. No configuration.yaml.
+url: https://github.com/cloudaccesspro/access-control/tree/master/integrations/homeassistant/addons/cap_edge
+arch:
+  - aarch64
+  - amd64
+  - armv7
+init: false
+startup: application
+boot: auto
+hostname: cap-edge
+ingress: true
+ingress_port: 8080
+ingress_entry: /support/pair
+panel_icon: mdi:shield-key
+panel_title: CAP Edge
+ports:
+  8080/tcp: 8080
+ports_description:
+  8080/tcp: CAP Edge HTTP (Command, HA bridge, pairing)
+options:
+  api_base: https://api.cloudaccesspro.net
+  insecure: false
+schema:
+  api_base: str
+  insecure: bool
+watchdog: http://[HOST]:[PORT:8080]/health

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CAP Edge pairing</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #1a222c;
+      --text: #e8eef4;
+      --muted: #9aa8b5;
+      --accent: #3d9cf0;
+      --ok: #3ecf8e;
+      --warn: #e6b84d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: linear-gradient(160deg, #0f1419 0%, #1a2838 100%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.5rem;
+    }
+    main {
+      max-width: 36rem;
+      margin: 0 auto;
+    }
+    h1 {
+      font-size: 1.45rem;
+      font-weight: 650;
+      margin: 0 0 0.35rem;
+      letter-spacing: -0.02em;
+    }
+    .lede {
+      color: var(--muted);
+      margin: 0 0 1.25rem;
+      line-height: 1.45;
+      font-size: 0.95rem;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 12px;
+      padding: 1.1rem 1.2rem;
+      margin-bottom: 1rem;
+      border: 1px solid rgba(255,255,255,0.06);
+    }
+    .label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+    .value {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 1.15rem;
+      word-break: break-all;
+    }
+    .row {
+      display: flex;
+      gap: 0.5rem;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+    .row .value { flex: 1; min-width: 12rem; }
+    button, .btn {
+      appearance: none;
+      border: none;
+      background: var(--accent);
+      color: #061018;
+      font-weight: 600;
+      padding: 0.45rem 0.75rem;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(62,207,142,0.2); color: var(--ok); }
+    .badge.warn { background: rgba(230,184,77,0.2); color: var(--warn); }
+    .badge.muted { background: rgba(154,168,181,0.15); color: var(--muted); }
+    ul.hints {
+      margin: 0.4rem 0 0;
+      padding-left: 1.1rem;
+      color: var(--muted);
+      font-size: 0.88rem;
+      line-height: 1.5;
+    }
+    .meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.75rem;
+    }
+    .err {
+      color: #ff8a8a;
+      font-size: 0.9rem;
+    }
+    .note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.5rem;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CAP Edge pairing</h1>
+    <p class="lede">
+      Bind this Edge to a CAP site, then connect the CAP Access integration.
+      Prefer this page via Supervisor <strong>Ingress</strong> so the Edge token is visible without SSH.
+    </p>
+
+    <div class="card" id="statusCard">
+      <div class="label">Status</div>
+      <div id="statusBadge" class="badge muted">Loading…</div>
+      <div class="meta" id="metaLine"></div>
+    </div>
+
+    <div class="card" id="claimCard">
+      <div class="label">Claim code</div>
+      <div class="row">
+        <div class="value" id="claimCode">—</div>
+        <button type="button" id="copyClaim" disabled>Copy</button>
+      </div>
+      <p class="note">In CAP Admin: System → Edge nodes → Bind, pick the House (or target) site.</p>
+    </div>
+
+    <div class="card" id="tokenCard">
+      <div class="label">Edge API token</div>
+      <div class="row">
+        <div class="value" id="edgeToken">—</div>
+        <button type="button" id="copyToken" disabled>Copy</button>
+      </div>
+      <p class="note" id="tokenNote">
+        Open this page through add-on Ingress (or send Authorization: Bearer &lt;token&gt;) to reveal the full token.
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="label">Edge URL for CAP Access</div>
+      <ul class="hints" id="urlHints"></ul>
+      <p class="note">
+        HAOS: start with <code>http://cap-edge:8080</code>. Then paste a Home Assistant long-lived token in the integration so Edge can call HA.
+      </p>
+    </div>
+
+    <p class="err" id="err" hidden></p>
+  </main>
+  <script>
+    async function load() {
+      const err = document.getElementById("err");
+      err.hidden = true;
+      try {
+        const res = await fetch("/api/support/pair", { credentials: "same-origin" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+
+        const status = (data.status || "unknown").toLowerCase();
+        const badge = document.getElementById("statusBadge");
+        badge.textContent = status;
+        badge.className = "badge " + (status === "bound" ? "ok" : status === "unclaimed" ? "warn" : "muted");
+
+        const bits = [];
+        if (data.agent_version) bits.push("Edge " + data.agent_version);
+        if (data.hardware_id) bits.push(data.hardware_id);
+        if (data.site_id != null) bits.push("site " + data.site_id);
+        if (data.ha_bridge && data.ha_bridge.ready_for_api) bits.push("HA bridge ready");
+        else if (data.ha_bridge && data.ha_bridge.enabled) bits.push("HA bridge not ready");
+        document.getElementById("metaLine").textContent = bits.join(" · ");
+
+        const claim = data.claim_code || "";
+        const claimEl = document.getElementById("claimCode");
+        claimEl.textContent = claim || (status === "bound" ? "(bound — no claim code)" : "(waiting for phone-home…)");
+        const copyClaim = document.getElementById("copyClaim");
+        copyClaim.disabled = !claim;
+        copyClaim.onclick = () => navigator.clipboard.writeText(claim);
+
+        const tokEl = document.getElementById("edgeToken");
+        const copyTok = document.getElementById("copyToken");
+        const note = document.getElementById("tokenNote");
+        if (data.token_revealed && data.edge_token) {
+          tokEl.textContent = data.edge_token;
+          copyTok.disabled = false;
+          copyTok.onclick = () => navigator.clipboard.writeText(data.edge_token);
+          note.textContent = "Paste into Home Assistant → Add Integration → CAP Access.";
+        } else if (data.edge_token_set) {
+          tokEl.textContent = data.edge_token_hint || "(set)";
+          copyTok.disabled = true;
+          note.textContent =
+            "Token is stored. Open this page via Supervisor Ingress to copy it, or use an existing Bearer token.";
+        } else {
+          tokEl.textContent = "(not issued yet — bind claim code first)";
+          copyTok.disabled = true;
+        }
+
+        const ul = document.getElementById("urlHints");
+        ul.innerHTML = "";
+        (data.edge_url_hints || []).forEach((u) => {
+          const li = document.createElement("li");
+          li.innerHTML = "<code>" + u + "</code>";
+          ul.appendChild(li);
+        });
+      } catch (e) {
+        err.hidden = false;
+        err.textContent = "Could not load pairing status: " + (e && e.message ? e.message : e);
+      }
+    }
+    load();
+    setInterval(load, 5000);
+  </script>
+</body>
+</html>

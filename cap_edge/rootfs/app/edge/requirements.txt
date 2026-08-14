@@ -1,0 +1,3 @@
+# CAP Edge agent dependencies (Pi venv).
+# Required for Command login: Admin passwords use Werkzeug scrypt (stdlib fallback is pbkdf2-only).
+werkzeug>=3.0.0,<4

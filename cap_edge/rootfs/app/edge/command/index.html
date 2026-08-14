@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#12161c" />
+  <title>CAP Command</title>
+  <link rel="icon" href="brand/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="brand/favicon-32.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="brand/favicon.png" />
+  <link rel="stylesheet" href="command.css?v=0.7.59" />
+</head>
+<body>
+  <div id="gate" class="gate">
+    <div class="gate-card">
+      <img class="brand-mark" src="brand/favicon-32.png" width="52" height="52" alt="CAP" />
+      <h1>Command</h1>
+      <p>Site operators: CAP username and password (offline OK). Super Admins: use an Assist code from Admin — platform passwords are not stored on this Pi.</p>
+      <label class="field">
+        <span>Username</span>
+        <input id="usernameInput" type="text" autocomplete="username" spellcheck="false" />
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="passwordInput" type="password" autocomplete="current-password" />
+      </label>
+      <label class="field">
+        <span>Assist code <em>(Super Admin)</em></span>
+        <input id="assistInput" type="text" autocomplete="off" spellcheck="false" placeholder="Paste grant from Admin → Edge" />
+      </label>
+      <button type="button" id="unlockBtn" class="btn primary">Sign in</button>
+      <p id="gateError" class="error" hidden></p>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="top">
+      <div class="top-brand">
+        <img class="brand-mark sm" src="brand/favicon-32.png" width="38" height="38" alt="" />
+        <div>
+          <div class="product">Command</div>
+          <div id="siteName" class="site">Site</div>
+        </div>
+      </div>
+      <nav id="pageTabs" class="page-tabs" aria-label="Layouts"></nav>
+      <div class="top-meta">
+        <span id="connPill" class="pill warn">Connecting</span>
+        <span id="agentVer" class="muted"></span>
+        <div id="userChip" class="user-chip" title="Signed-in operator">
+          <div id="userAvatar" class="avatar user-avatar" aria-hidden="true">?</div>
+          <span id="userLabel" class="user-name muted"></span>
+        </div>
+        <button type="button" id="fullscreenBtn" class="btn ghost" title="Full screen">Full screen</button>
+        <button type="button" id="editBtn" class="btn ghost">Edit layout</button>
+        <button type="button" id="lockSessionBtn" class="btn ghost">Sign out</button>
+      </div>
+    </header>
+
+    <section id="editBar" class="edit-bar hidden">
+      <div id="gridEditControls" class="edit-group">
+        <label>
+          Grid
+          <select id="gridPreset">
+            <option value="2x2">2 × 2</option>
+            <option value="2x3">2 × 3</option>
+            <option value="3x3">3 × 3</option>
+            <option value="3x4">3 × 4</option>
+            <option value="4x4">4 × 4</option>
+            <option value="4x5">4 × 5</option>
+            <option value="4x10">4 × 10</option>
+            <option value="8x8">8 × 8</option>
+            <option value="custom">Custom…</option>
+          </select>
+        </label>
+        <label class="custom-size hidden" id="customSize">
+          <input id="rowsInput" type="number" min="1" max="12" value="2" /> ×
+          <input id="colsInput" type="number" min="1" max="12" value="2" />
+        </label>
+        <button type="button" id="applyGridBtn" class="btn primary">Apply size</button>
+      </div>
+      <div id="mapEditControls" class="edit-group hidden">
+        <label class="btn ghost file-btn">
+          Upload floor plan
+          <input id="bgFileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+        </label>
+        <button type="button" id="clearBgBtn" class="btn ghost">Clear image</button>
+        <span class="muted">Drag doors onto the plan. Double-click a marker to remove.</span>
+      </div>
+      <button type="button" id="saveLayoutBtn" class="btn primary">Save layout</button>
+    </section>
+
+    <div class="workspace">
+      <main id="board" class="board" aria-label="Layout board">
+        <div id="grid" class="door-grid"></div>
+        <div id="mapBoard" class="map-board hidden">
+          <div id="mapStage" class="map-stage">
+            <img id="mapBg" class="map-bg" alt="" />
+            <div id="mapEmpty" class="map-empty muted">Upload a floor-plan image in Edit layout</div>
+            <div id="mapMarkers" class="map-markers"></div>
+          </div>
+        </div>
+      </main>
+      <aside id="tray" class="door-drawer hidden" aria-label="Door picker">
+        <div class="tray-head">
+          <div>
+            <div class="tray-label" id="trayTitle">Unassigned doors</div>
+            <div class="tray-count muted" id="trayCount"></div>
+          </div>
+          <label class="tray-toggle" title="Include doors already placed on any page">
+            <input type="checkbox" id="trayShowAll" />
+            <span>Show all</span>
+          </label>
+        </div>
+        <p class="tray-hint muted" id="trayHint">Drag a door onto the layout. Double-click a placed door to remove it.</p>
+        <div id="trayList" class="tray-list" role="list"></div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="pageMenu" class="page-menu hidden" role="menu" hidden>
+    <button type="button" role="menuitem" data-action="rename">Rename</button>
+    <button type="button" role="menuitem" data-action="popout">Pop out</button>
+    <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
+  </div>
+
+  <div id="newPageModal" class="modal hidden" hidden role="dialog" aria-modal="true" aria-labelledby="newPageTitle">
+    <div class="modal-card">
+      <h2 id="newPageTitle">New page</h2>
+      <p class="muted">Name the layout, then choose a grid or floor-plan map.</p>
+      <label class="field">
+        <span>Name</span>
+        <input id="newPageName" type="text" maxlength="80" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="type-picks" role="group" aria-label="Page type">
+        <button type="button" class="type-pick" data-type="grid" id="newPageGrid">
+          <strong>Grid</strong>
+          <span class="muted">Door tiles in a matrix</span>
+        </button>
+        <button type="button" class="type-pick" data-type="map" id="newPageMap">
+          <strong>Map</strong>
+          <span class="muted">Floor plan with placed doors</span>
+        </button>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="newPageCancel" class="btn ghost">Cancel</button>
+        <button type="button" id="newPageCreate" class="btn primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="popover" class="popover hidden" role="dialog" aria-modal="true">
+    <div class="popover-card">
+      <div class="popover-head">
+        <div>
+          <div id="popTitle" class="pop-title">Door</div>
+          <div id="popSub" class="muted"></div>
+        </div>
+        <button type="button" id="popClose" class="btn ghost">Close</button>
+      </div>
+      <div class="popover-controls">
+        <button type="button" id="popHeldBtn" class="btn primary wide">Unlock</button>
+        <label class="toggle" id="denyAllLabel">
+          <span>Deny all access</span>
+          <input type="checkbox" id="popDenyAll" />
+        </label>
+        <p class="muted" style="margin:0;font-size:0.75rem;">
+          Deny all blocks badge/PIN at this door. REX and master override codes (when added) still work.
+        </p>
+        <label class="toggle disabled" title="Coming soon">
+          <span>Motion</span>
+          <input type="checkbox" disabled />
+        </label>
+      </div>
+      <div class="camera-slot muted">Camera — coming soon</div>
+      <h3 class="pop-h">Last 5 at this door</h3>
+      <ul id="popRecent" class="recent-list"></ul>
+      <button type="button" id="popOpenBtn" class="btn ghost wide">Open briefly (door timer)</button>
+    </div>
+  </div>
+
+  <script src="command.js?v=0.7.59"></script>
+</body>
+</html>

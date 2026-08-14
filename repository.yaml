@@ -1,0 +1,8 @@
+# CAP Home Assistant add-ons
+#
+# In Supervisor: Settings → Add-ons → Add-on store → ⋮ → Repositories
+# Add this folder's URL (or the git path that contains this repository.yaml),
+# then install "CAP Edge".
+name: CAP Access
+url: https://github.com/cloudaccesspro/access-control
+maintainer: Cloud Access Pro

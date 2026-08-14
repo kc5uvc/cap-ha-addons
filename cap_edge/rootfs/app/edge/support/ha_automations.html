@@ -1,0 +1,1406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12161c">
+  <title>CAP Home Assistant Wizard</title>
+  <link rel="icon" href="/command/brand/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/command/brand/favicon-32.png" sizes="32x32">
+  <style>
+    :root {
+      --bg: #12161c; --bg-elev: #1a212b; --bg-tile: #222a36; --line: #2e3848;
+      --text: #e8edf4; --muted: #8b97a8; --cyan: #3db8c9; --green: #3ecf8e;
+      --red: #e85d5d; --amber: #e6a23c; --shadow: 0 12px 40px rgba(0,0,0,.35);
+      --radius: 14px;
+      --font: "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+      --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; min-height: 100%;
+      background: radial-gradient(1200px 600px at 10% -10%, #1c2736 0%, var(--bg) 55%);
+      color: var(--text); font-family: var(--font); line-height: 1.45;
+    }
+    .hidden { display: none !important; }
+    .top {
+      display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+      flex-wrap: wrap; padding: .9rem 1.25rem; border-bottom: 1px solid var(--line);
+      background: rgba(18,22,28,.88); backdrop-filter: blur(10px);
+      position: sticky; top: 0; z-index: 5;
+    }
+    .top-brand { display: flex; align-items: center; gap: .75rem; }
+    .brand-mark {
+      width: 2.4rem; height: 2.4rem; border-radius: 10px; object-fit: contain;
+      background: var(--bg); box-shadow: var(--shadow);
+    }
+    .product { font-weight: 700; letter-spacing: -.02em; }
+    .site { color: var(--muted); font-size: .85rem; }
+    .top-meta { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+    .pill {
+      font-size: .75rem; font-weight: 650; padding: .25rem .6rem; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--bg-tile); color: var(--muted);
+    }
+    .pill.ok { color: var(--green); border-color: rgba(62,207,142,.35); }
+    .pill.warn { color: var(--amber); border-color: rgba(230,162,60,.35); }
+    main { max-width: 820px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+    .lede { color: var(--muted); margin: 0 0 1.35rem; max-width: 42rem; }
+    .panel {
+      background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 1.15rem 1.2rem 1.3rem; margin-bottom: 1rem; box-shadow: var(--shadow);
+      animation: rise .35s ease-out;
+    }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+    .panel h2 {
+      margin: 0 0 .85rem; font-size: .95rem; display: flex; align-items: baseline; gap: .5rem;
+    }
+    .panel h2 .step { color: var(--cyan); font-weight: 700; font-variant-numeric: tabular-nums; }
+    label {
+      display: block; font-size: .78rem; font-weight: 650; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .05em; margin: .85rem 0 .35rem;
+    }
+    input[type=text], input[type=password], input[type=time], select, textarea {
+      width: 100%; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 10px;
+      font: inherit; background: var(--bg); color: var(--text);
+    }
+    input:focus, select:focus { outline: none; border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(61,184,201,.18); }
+    select[multiple] { min-height: 8.5rem; }
+    .row { display: grid; gap: .75rem; grid-template-columns: 1fr; }
+    @media (min-width: 640px) { .row.two { grid-template-columns: 1fr 1fr; } }
+    .hint { font-size: .8rem; color: var(--muted); margin: .35rem 0 0; }
+    .hint.ok { color: var(--green); }
+    .hint.err { color: var(--red); }
+    .checks {
+      display: grid; gap: .4rem 1rem;
+      grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); margin-top: .35rem;
+    }
+    .checks label {
+      display: flex; align-items: center; gap: .45rem; text-transform: none; letter-spacing: 0;
+      font-weight: 500; font-size: .9rem; color: var(--text); margin: 0; cursor: pointer;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .85rem 0 .4rem; }
+    .btn {
+      border: 1px solid var(--line); background: var(--bg-tile); color: var(--text);
+      border-radius: 10px; padding: .55rem .9rem; font: inherit; font-weight: 650; cursor: pointer;
+      transition: transform .12s ease, border-color .12s ease;
+    }
+    .btn:hover { border-color: var(--cyan); }
+    .btn:active { transform: scale(.98); }
+    .btn.primary {
+      background: linear-gradient(180deg, #47c4d4, #2a8f9c); border-color: transparent;
+      color: #041116; font-weight: 700;
+    }
+    .btn.ghost { background: transparent; }
+    pre {
+      margin: .75rem 0 0; padding: .95rem 1rem; background: #0b0f14; color: #d7e2ef;
+      border: 1px solid var(--line); border-radius: 12px; overflow: auto;
+      font-family: var(--mono); font-size: .78rem; line-height: 1.45; white-space: pre-wrap;
+    }
+    .status { font-size: .85rem; margin-top: .5rem; min-height: 1.2em; color: var(--muted); }
+    .status.ok { color: var(--green); }
+    .status.err { color: var(--red); }
+    .note { font-size: .85rem; color: var(--muted); margin-top: .85rem; }
+    code { font-family: var(--mono); font-size: .88em; color: #b8d4e0; }
+    #customDaysWrap, #manualNotifyWrap { display: none; }
+    .cloud-banner {
+      border-color: rgba(230,162,60,.45);
+      background: linear-gradient(180deg, rgba(230,162,60,.12), var(--bg-elev));
+    }
+    a.cmd-link { color: var(--cyan); text-decoration: none; font-size: .85rem; }
+    a.cmd-link:hover { text-decoration: underline; }
+
+    .panel.accordion { padding: 0; overflow: visible; }
+    .panel.accordion.open { border-color: rgba(61, 184, 201, 0.35); }
+    .acc-head {
+      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      gap: 1rem; padding: 1rem 1.15rem; margin: 0; border: 0; background: transparent;
+      color: var(--text); font: inherit; font-weight: 700; font-size: 1rem;
+      letter-spacing: -0.01em; cursor: pointer; text-align: left;
+    }
+    .acc-head:hover { background: rgba(255,255,255,0.03); }
+    .acc-title { flex: 1; min-width: 0; }
+    .acc-sub {
+      display: block; font-weight: 500; font-size: 0.78rem; color: var(--muted);
+      margin-top: 0.2rem; letter-spacing: 0;
+    }
+    .acc-chevron {
+      flex-shrink: 0;
+      width: 2rem; height: 2rem; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--bg-tile);
+      color: var(--cyan); font-size: 1.1rem; font-weight: 700; line-height: 2rem;
+      text-align: center; display: inline-block;
+      transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+      pointer-events: none;
+    }
+    .panel.accordion.open .acc-chevron {
+      transform: rotate(180deg); border-color: var(--cyan);
+      background: rgba(61,184,201,0.15);
+    }
+    .acc-body {
+      display: none; padding: 0 1.2rem 1.25rem; border-top: 1px solid var(--line);
+      overflow: visible;
+    }
+    .panel.accordion.open > .acc-body { display: block; animation: rise 0.25s ease-out; }
+    .panel.flat { padding: 1rem 1.2rem; }
+    .panel.flat h2 { margin: 0 0 0.35rem; font-size: 0.95rem; }
+    .tip {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 1.05rem; height: 1.05rem; margin-left: 0.35rem; border-radius: 999px;
+      border: 1px solid var(--line); color: var(--muted); font-size: 0.7rem; font-weight: 700;
+      vertical-align: middle; cursor: help; position: relative; text-transform: none;
+      letter-spacing: 0; background: var(--bg-tile); z-index: 1;
+    }
+    .tip:hover, .tip:focus { color: var(--cyan); border-color: var(--cyan); outline: none; z-index: 30; }
+    .tip::after {
+      content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 8px);
+      transform: none; width: max-content; max-width: min(16rem, calc(100vw - 2.5rem));
+      padding: 0.45rem 0.6rem; border-radius: 8px; border: 1px solid var(--line);
+      background: #0b0f14; color: var(--text); font-size: 0.75rem; font-weight: 500;
+      line-height: 1.35; box-shadow: var(--shadow); opacity: 0; pointer-events: none;
+      transition: opacity 0.12s ease; z-index: 40; text-align: left; white-space: normal;
+    }
+    .tip:hover::after, .tip:focus::after { opacity: 1; }
+    .lbl-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.15rem; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="top-brand">
+      <img class="brand-mark" src="/command/brand/favicon-32.png" width="38" height="38" alt="CAP">
+      <div>
+        <div class="product">Home Assistant Wizard</div>
+        <div class="site">CAP → Home Assistant</div>
+      </div>
+    </div>
+    <div class="top-meta">
+      <span id="haPill" class="pill warn">HA…</span>
+      <span id="agentVer" class="site"></span>
+      <button type="button" class="btn ghost" id="btnRefresh">Refresh</button>
+      <a class="cmd-link" href="/command/">Command</a>
+    </div>
+  </header>
+  <main>
+    <div class="panel cloud-banner accordion open" id="connectPanel" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="true">
+        <span class="acc-title">Connect<span class="acc-sub">Remote Edge URL and token</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <p class="hint" style="margin-top:0;">Remote / cloud use only. Prefer opening this Builder on your Edge LAN so no token is needed.</p>
+      <div class="row two">
+        <div>
+          <label for="edgeUrl">Edge base URL</label>
+          <input id="edgeUrl" type="text" placeholder="http://edge1.jk.home:8080" autocomplete="off">
+        </div>
+        <div>
+          <label for="edgeToken">Edge API token</label>
+          <input id="edgeToken" type="password" placeholder="edge_token from state.json" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btnLoad">Load from Edge</button>
+        <button type="button" class="btn ghost" id="btnClearConn">Clear saved</button>
+      </div>
+      <div id="connStatus" class="status"></div>
+      </div>
+    </div>
+    <div class="panel flat hidden" id="statusPanelEdge">
+      <h2>Home Assistant</h2>
+      <p class="hint" id="edgeStatusHint">Loading doors, cameras, and notify services from Home Assistant…</p>
+    </div>
+
+        <div class="panel accordion open" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="true">
+        <span class="acc-title">What to notify on<span class="acc-sub">Doors, events, and which automation to edit</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <label class="lbl-row" for="editAutomation">Edit existing CAP automation<span class="tip" tabindex="0" data-tip="Only automations created by this Builder (cap_notify_*). Pick one to load and update in place.">?</span></label>
+      <select id="editAutomation">
+        <option value="">— New automation —</option>
+      </select>
+      <p class="hint">Only automations created by this Builder (<code>cap_notify_*</code>). Load to change doors/events, then Install updates the same one.</p>
+      <input type="hidden" id="automationId" value="">
+
+      <label class="lbl-row" for="alias">Automation name<span class="tip" tabindex="0" data-tip="Friendly name shown in Home Assistant’s automation list.">?</span></label>
+      <input id="alias" type="text" value="CAP door alerts" autocomplete="off">
+
+      <label class="lbl-row" for="doors">Doors<span class="tip" tabindex="0" data-tip="Hold Ctrl/Cmd to multi-select. Leave empty to alert for every door.">?</span></label>
+      <select id="doors" multiple></select>
+      <p class="hint">Hold Ctrl/Cmd to multi-select. Leave empty = all doors.</p>
+
+      <div class="lbl-row" style="font-size:0.78rem;font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin:0.85rem 0 0.35rem;">Events<span class="tip" tabindex="0" data-tip="Which cap_access outcomes should fire this automation.">?</span></div>
+      <div class="checks" id="eventChecks">
+        <label title="Access was allowed at the door."><input type="checkbox" value="granted" checked> Granted</label>
+        <label title="Access was refused."><input type="checkbox" value="denied" checked> Denied</label>
+        <label title="Opened from Command / Home Assistant (not a badge scan)."><input type="checkbox" value="remote_open"> Remote open</label>
+        <label title="Door opened without a valid grant — high priority."><input type="checkbox" value="door_forced" checked> Door forced</label>
+        <label title="Door left open / ajar longer than allowed."><input type="checkbox" value="door_stuck" checked> Door stuck</label>
+      </div>
+      </div>
+    </div>
+
+        <div class="panel accordion" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="false">
+        <span class="acc-title">When<span class="acc-sub">Days and time window for alerts</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <div class="row two">
+        <div>
+          <label class="lbl-row" for="whenMode">Schedule<span class="tip" tabindex="0" data-tip="Limit alerts to weekdays, weekends, or custom days. Any time = every day.">?</span></label>
+          <select id="whenMode">
+            <option value="any">Any time</option>
+            <option value="weekdays">Weekdays (Mon–Fri)</option>
+            <option value="weekends">Weekends (Sat–Sun)</option>
+            <option value="custom">Custom days</option>
+          </select>
+        </div>
+        <div id="customDaysWrap">
+          <label class="lbl-row" for="customDays">Days<span class="tip" tabindex="0" data-tip="Shown when Schedule is Custom. Hold Ctrl/Cmd to multi-select.">?</span></label>
+          <select id="customDays" multiple>
+            <option value="mon">Monday</option>
+            <option value="tue">Tuesday</option>
+            <option value="wed">Wednesday</option>
+            <option value="thu">Thursday</option>
+            <option value="fri">Friday</option>
+            <option value="sat">Saturday</option>
+            <option value="sun">Sunday</option>
+          </select>
+        </div>
+      </div>
+      <div class="row two">
+        <div>
+          <label class="lbl-row" for="timeStart">Time from<span class="tip" tabindex="0" data-tip="Optional start of the daily window in Home Assistant’s local timezone.">?</span></label>
+          <input id="timeStart" type="time">
+        </div>
+        <div>
+          <label class="lbl-row" for="timeEnd">Time until<span class="tip" tabindex="0" data-tip="Optional end of the daily window. Leave blank for all day.">?</span></label>
+          <input id="timeEnd" type="time">
+        </div>
+      </div>
+      <p class="hint">Times use Home Assistant’s local timezone. Leave blank for all day within the selected days.</p>
+      </div>
+    </div>
+
+        <div class="panel accordion" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="false">
+        <span class="acc-title">Deliver to<span class="acc-sub">Companion notify services / phones</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <label class="lbl-row" for="notify">Notify services<span class="tip" tabindex="0" data-tip="Home Assistant Companion phones (notify.mobile_app_*). Hold Ctrl/Cmd for multiple.">?</span></label>
+      <select id="notify" multiple></select>
+      <p class="hint">Loaded from your HA via Edge. Hold Ctrl/Cmd for multiple phones.</p>
+      <div id="manualNotifyWrap">
+        <label for="manualNotify">Or type notify services (comma-separated)</label>
+        <input id="manualNotify" type="text" placeholder="notify.mobile_app_iphone, notify.persistent_notification" autocomplete="off">
+      </div>
+      </div>
+    </div>
+
+        <div class="panel accordion" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="false">
+        <span class="acc-title">Message format<span class="acc-sub">Title and body templates</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <label class="lbl-row" for="msgPreset">Preset<span class="tip" tabindex="0" data-tip="Quick templates using {user}, {door}, {time}, and other placeholders.">?</span></label>
+      <select id="msgPreset">
+        <option value="default">Door name / CAP message</option>
+        <option value="opened">User opened door at time</option>
+        <option value="alert">Outcome alert</option>
+        <option value="custom">Custom…</option>
+      </select>
+      <div class="row two">
+        <div>
+          <label class="lbl-row" for="titleTemplate">Title<span class="tip" tabindex="0" data-tip="Notification title. Placeholders expand to HA Jinja when installed.">?</span></label>
+          <input id="titleTemplate" type="text" value="{door}" autocomplete="off">
+        </div>
+        <div>
+          <label class="lbl-row" for="messageTemplate">Message<span class="tip" tabindex="0" data-tip="Notification body. Use {message} for CAP’s default line, or write your own.">?</span></label>
+          <input id="messageTemplate" type="text" value="{message}" autocomplete="off">
+        </div>
+      </div>
+      <p class="hint">Placeholders: <code>{user}</code> <code>{door}</code> <code>{time}</code> <code>{message}</code> <code>{outcome}</code> <code>{kind}</code> <code>{reason}</code></p>
+      <div class="hint" id="msgPreview"></div>
+      </div>
+    </div>
+
+        <div class="panel accordion" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="false">
+        <span class="acc-title">Delivery<span class="acc-sub">Critical alerts, camera, Watch-safe options</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <label class="lbl-row" for="iosInterruption">iPhone interruption<span class="tip" tabindex="0" data-tip="Time Sensitive bypasses Focus. Critical also bypasses mute (requires Critical Alerts for Home Assistant in iOS Settings).">?</span></label>
+      <select id="iosInterruption">
+        <option value="">Default (no override)</option>
+        <option value="passive">Passive (quiet)</option>
+        <option value="active">Active (normal)</option>
+        <option value="time-sensitive">Time Sensitive — bypasses Focus</option>
+        <option value="critical">Critical — bypasses Focus and mute</option>
+      </select>
+      <p class="hint">Critical requires Critical Alerts enabled for Home Assistant in iOS Settings. Used when per-event overrides do not match.</p>
+      <div class="checks" style="margin-top:0.75rem;">
+        <label title="Android: deliver immediately (high FCM priority)."><input type="checkbox" id="androidHigh"> Android high priority (immediate)</label>
+        <label title="Android alarm channel — often rings on vibrate and can bypass DND."><input type="checkbox" id="androidAlarm"> Android alarm stream (sound even on vibrate / often bypasses DND)</label>
+        <label title="Android: notification stays until the user dismisses it."><input type="checkbox" id="stickyNotify"> Sticky (stay until dismissed — Android)</label>
+      </div>
+      <div class="row two">
+        <div>
+          <label class="lbl-row" for="notifyTag">Replace tag<span class="tip" tabindex="0" data-tip="Same tag replaces the previous notification instead of stacking new ones.">?</span></label>
+          <input id="notifyTag" type="text" placeholder="e.g. cap_door_alert" autocomplete="off">
+        </div>
+        <div>
+          <label class="lbl-row" for="notifyGroup">Group key<span class="tip" tabindex="0" data-tip="Android: collapses related alerts into one group.">?</span></label>
+          <input id="notifyGroup" type="text" placeholder="e.g. cap_doors" autocomplete="off">
+        </div>
+      </div>
+      <p class="hint">Same tag replaces the previous notification; group collapses related alerts on Android.</p>
+
+      <label class="lbl-row" for="cameraEntity">Camera<span class="tip" tabindex="0" data-tip="Attaches a still from this HA camera. Prefer Still snapshot for Apple Watch.">?</span></label>
+      <select id="cameraEntity">
+        <option value="">— None —</option>
+      </select>
+      <label class="lbl-row" for="cameraMode">Camera style<span class="tip" tabindex="0" data-tip="Still snapshot is Watch-friendly. Live stream expands on iPhone but often fails on Watch.">?</span></label>
+      <select id="cameraMode">
+        <option value="snapshot" selected>Still snapshot (best for Apple Watch)</option>
+        <option value="stream">Live stream (iPhone expand; Watch often fails)</option>
+      </select>
+      <div class="checks" style="margin-top:0.5rem;">
+        <label title="Prefix the snapshot with your HTTPS HA URL so Apple Watch can fetch it."><input type="checkbox" id="absImageUrl"> Absolute HA URL for image (helps Watch when remote / Nabu Casa)</label>
+        <label title="URI buttons + camera force Watch to re-download the image and often fail."><input type="checkbox" id="actionsWithCamera"> Keep action buttons with camera (often breaks Watch image)</label>
+      </div>
+      <p class="hint">Watch tip: leave action buttons off when attaching a camera — Companion + WatchOS re-download the image and frequently fail. Phone can still show the snapshot.</p>
+      <input type="hidden" id="imagePublicBase" value="">
+
+      <label class="lbl-row" for="clickAction">Tap opens<span class="tip" tabindex="0" data-tip="Lovelace path (/lovelace/…) or full URL opened when the notification is tapped.">?</span></label>
+      <input id="clickAction" type="text" placeholder="/lovelace or https://…" autocomplete="off">
+
+      <label style="margin-top:1rem;">Action buttons</label>
+      <div class="checks">
+        <label title="Button opens this Edge’s Command UI."><input type="checkbox" id="actCommand"> Open CAP Command</label>
+        <label title="Button opens the HA Lovelace dashboard."><input type="checkbox" id="actHa"> Open Home Assistant</label>
+        <label title="Add your own URI action button."><input type="checkbox" id="actCustom1"> Custom button 1</label>
+        <label title="Add a second custom URI action button."><input type="checkbox" id="actCustom2"> Custom button 2</label>
+      </div>
+      <div class="row two" id="customAction1Wrap" style="display:none;">
+        <div>
+          <label for="actCustom1Title">Button 1 title</label>
+          <input id="actCustom1Title" type="text" placeholder="View live" autocomplete="off">
+        </div>
+        <div>
+          <label for="actCustom1Uri">Button 1 URI</label>
+          <input id="actCustom1Uri" type="text" placeholder="/lovelace/cameras" autocomplete="off">
+        </div>
+      </div>
+      <div class="row two" id="customAction2Wrap" style="display:none;">
+        <div>
+          <label for="actCustom2Title">Button 2 title</label>
+          <input id="actCustom2Title" type="text" placeholder="Open URL" autocomplete="off">
+        </div>
+        <div>
+          <label for="actCustom2Uri">Button 2 URI</label>
+          <input id="actCustom2Uri" type="text" placeholder="https://…" autocomplete="off">
+        </div>
+      </div>
+      <p class="hint">Buttons use Companion <code>URI</code> actions. Command URL defaults to this Edge’s <code>/command/</code>.</p>
+
+      <label style="margin-top:1rem;"><input type="checkbox" id="perEventDelivery"> Customize delivery per event type</label>
+      <p class="hint">e.g. Critical + alarm for forced/stuck, Time Sensitive for denied, quieter for granted.</p>
+      <div id="perEventWrap" style="display:none; margin-top:0.5rem;"></div>
+      </div>
+    </div>
+
+        <div class="panel accordion" data-accordion>
+      <button type="button" class="acc-head" aria-expanded="false">
+        <span class="acc-title">Create / update<span class="acc-sub">Preview YAML or install into Home Assistant</span></span>
+        <span class="acc-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div class="acc-body">
+      <div class="actions">
+        <button type="button" class="btn ghost" id="btnPreview">Update YAML</button>
+        <button type="button" class="btn ghost" id="btnCopy">Copy YAML</button>
+        <button type="button" class="btn primary" id="btnInstall">Install / update in Home Assistant</button>
+        <button type="button" class="btn ghost" id="btnNew">New automation</button>
+      </div>
+      <div id="actionStatus" class="status"></div>
+      <pre id="out"></pre>
+      <p class="note">
+        Install creates or updates a UI automation (id <code>cap_notify_*</code>).
+        Requires Edge agent <strong>0.7.52+</strong>. Hover the ? icons for option tips.
+      </p>
+      </div>
+    </div>
+
+  </main>
+  <script>
+(function () {
+  const STORAGE_URL = 'cap_yaml_builder_edge_url';
+  const STORAGE_TOKEN = 'cap_yaml_builder_edge_token';
+  const CAP = window.CAP_BUILDER || { mode: 'cloud', sameOrigin: false, agentVersion: '' };
+  const isEdge = CAP.mode === 'edge' || CAP.sameOrigin === true;
+
+  const el = (id) => document.getElementById(id);
+
+  function selectedValues(selectEl) {
+    return Array.from(selectEl.selectedOptions).map((o) => o.value);
+  }
+
+  function selectedEvents() {
+    return Array.from(document.querySelectorAll('#eventChecks input:checked')).map(
+      (c) => c.value
+    );
+  }
+
+  function setStatus(node, text, kind) {
+    node.textContent = text || '';
+    node.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function yamlQuote(s) {
+    return '"' + String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  }
+
+  let suggestedCommandUrl = '';
+  let suggestedHaBaseUrl = '';
+  let eventDeliveryPresets = {
+    door_forced: { ios_interruption: 'critical', android_high_priority: true, android_alarm_stream: true },
+    door_stuck: { ios_interruption: 'critical', android_high_priority: true, android_alarm_stream: true },
+    denied: { ios_interruption: 'time-sensitive', android_high_priority: true, android_alarm_stream: false },
+    granted: { ios_interruption: 'active', android_high_priority: false, android_alarm_stream: false },
+    remote_open: { ios_interruption: 'active', android_high_priority: false, android_alarm_stream: false }
+  };
+
+  function commandUrl() {
+    if (suggestedCommandUrl) return suggestedCommandUrl;
+    const base = edgeBase() || (typeof location !== 'undefined' ? location.origin : '');
+    return base ? String(base).replace(/\/+$/, '') + '/command/' : '';
+  }
+
+  function syncCustomActionUi() {
+    el('customAction1Wrap').style.display = el('actCustom1').checked ? 'grid' : 'none';
+    el('customAction2Wrap').style.display = el('actCustom2').checked ? 'grid' : 'none';
+  }
+
+  function collectActions() {
+    const actions = [];
+    if (el('actCommand').checked) {
+      const uri = commandUrl();
+      if (uri) actions.push({ action: 'URI', title: 'Open Command', uri: uri });
+    }
+    if (el('actHa').checked) {
+      actions.push({ action: 'URI', title: 'Open HA', uri: '/lovelace' });
+    }
+    if (el('actCustom1').checked) {
+      const title = (el('actCustom1Title').value || '').trim();
+      const uri = (el('actCustom1Uri').value || '').trim();
+      if (title && uri) actions.push({ action: 'URI', title: title, uri: uri });
+    }
+    if (el('actCustom2').checked) {
+      const title = (el('actCustom2Title').value || '').trim();
+      const uri = (el('actCustom2Uri').value || '').trim();
+      if (title && uri) actions.push({ action: 'URI', title: title, uri: uri });
+    }
+    return actions;
+  }
+
+  function collectDeliveryByEvent() {
+    const out = {};
+    if (!el('perEventDelivery').checked) return out;
+    selectedEvents().forEach((kind) => {
+      const iosEl = el('pev_ios_' + kind);
+      const highEl = el('pev_high_' + kind);
+      const alarmEl = el('pev_alarm_' + kind);
+      if (!iosEl) return;
+      const alarm = !!(alarmEl && alarmEl.checked);
+      out[kind] = {
+        ios_interruption: iosEl.value || '',
+        android_high_priority: !!(highEl && highEl.checked) || alarm,
+        android_alarm_stream: alarm,
+        sticky: false
+      };
+    });
+    return out;
+  }
+
+  function renderPerEventRows(seed) {
+    const wrap = el('perEventWrap');
+    const kinds = selectedEvents();
+    const seedMap = seed || collectDeliveryByEvent();
+    wrap.innerHTML = '';
+    if (!el('perEventDelivery').checked) {
+      wrap.style.display = 'none';
+      return;
+    }
+    wrap.style.display = 'block';
+    if (!kinds.length) {
+      wrap.innerHTML = '<p class="hint">Select at least one event type above.</p>';
+      return;
+    }
+    kinds.forEach((kind) => {
+      const preset = seedMap[kind] || eventDeliveryPresets[kind] || {};
+      const row = document.createElement('div');
+      row.style.cssText =
+        'border:1px solid var(--line);border-radius:8px;padding:0.65rem 0.75rem;margin-bottom:0.5rem;';
+      row.innerHTML =
+        '<div style="font-weight:650;margin-bottom:0.35rem;">' +
+        kind +
+        '</div>' +
+        '<label for="pev_ios_' +
+        kind +
+        '">iOS</label>' +
+        '<select id="pev_ios_' +
+        kind +
+        '">' +
+        '<option value="">Use default</option>' +
+        '<option value="passive">Passive</option>' +
+        '<option value="active">Active</option>' +
+        '<option value="time-sensitive">Time Sensitive</option>' +
+        '<option value="critical">Critical</option>' +
+        '</select>' +
+        '<div class="checks" style="margin-top:0.45rem;">' +
+        '<label><input type="checkbox" id="pev_high_' +
+        kind +
+        '"> High priority</label>' +
+        '<label><input type="checkbox" id="pev_alarm_' +
+        kind +
+        '"> Alarm stream</label>' +
+        '</div>';
+      wrap.appendChild(row);
+      el('pev_ios_' + kind).value = preset.ios_interruption || '';
+      el('pev_alarm_' + kind).checked = !!preset.android_alarm_stream;
+      el('pev_high_' + kind).checked = !!(
+        preset.android_high_priority || preset.android_alarm_stream
+      );
+      ['pev_ios_' + kind, 'pev_high_' + kind, 'pev_alarm_' + kind].forEach((id) => {
+        el(id).addEventListener('change', renderYaml);
+      });
+    });
+  }
+
+  function collectSpec() {
+    const doors = selectedValues(el('doors'));
+    let notify = selectedValues(el('notify'));
+    const manual = (el('manualNotify').value || '').trim();
+    if (manual) {
+      manual.split(',').forEach((part) => {
+        let s = part.trim();
+        if (!s) return;
+        if (!s.includes('.')) s = 'notify.' + s;
+        if (!notify.includes(s)) notify.push(s);
+      });
+    }
+    const whenMode = el('whenMode').value;
+    const when = {
+      mode: whenMode,
+      days: whenMode === 'custom' ? selectedValues(el('customDays')) : [],
+      time_start: el('timeStart').value || null,
+      time_end: el('timeEnd').value || null
+    };
+    const aid = (el('automationId').value || '').trim();
+    return {
+      alias: (el('alias').value || 'CAP door alerts').trim(),
+      door_ids: doors,
+      event_kinds: selectedEvents(),
+      when,
+      notify_services: notify,
+      title_template: (el('titleTemplate').value || '{door}').trim(),
+      message_template: (el('messageTemplate').value || '{message}').trim(),
+      delivery: {
+        ios_interruption: el('iosInterruption').value || '',
+        android_high_priority: !!(el('androidHigh').checked || el('androidAlarm').checked),
+        android_alarm_stream: !!el('androidAlarm').checked,
+        sticky: !!el('stickyNotify').checked,
+        tag: (el('notifyTag').value || '').trim(),
+        group: (el('notifyGroup').value || '').trim(),
+        camera_entity_id: el('cameraEntity').value || '',
+        camera_mode: el('cameraMode').value || 'snapshot',
+        actions_with_camera: !!el('actionsWithCamera').checked,
+        image_public_base:
+          el('absImageUrl').checked && (el('imagePublicBase').value || suggestedHaBaseUrl)
+            ? String(el('imagePublicBase').value || suggestedHaBaseUrl).replace(/\/+$/, '')
+            : '',
+        click_action: (el('clickAction').value || '').trim(),
+        actions: collectActions()
+      },
+      delivery_by_event: collectDeliveryByEvent(),
+      automation_id: aid || null
+    };
+  }
+
+  const PLACEHOLDERS = {
+    user: "{{ trigger.event.data.user_name or 'Someone' }}",
+    door: '{{ trigger.event.data.door_name }}',
+    time: "{{ trigger.event.data.ts or now().strftime('%Y-%m-%d %H:%M') }}",
+    message: '{{ trigger.event.data.message }}',
+    outcome: '{{ trigger.event.data.outcome }}',
+    kind: '{{ trigger.event.data.kind }}',
+    reason: "{{ trigger.event.data.reason or '' }}"
+  };
+
+  const PRESETS = {
+    default: { title: '{door}', message: '{message}' },
+    opened: { title: '{door}', message: '{user} opened door {door} at {time}' },
+    alert: { title: 'CAP · {door}', message: '{outcome}: {user} — {reason}' }
+  };
+
+  function expandTemplate(userTmpl) {
+    let out = String(userTmpl || '');
+    Object.keys(PLACEHOLDERS)
+      .sort((a, b) => b.length - a.length)
+      .forEach((k) => {
+        out = out.split('{' + k + '}').join(PLACEHOLDERS[k]);
+      });
+    return out;
+  }
+
+  function eventTemplates(kinds) {
+    const set = new Set(kinds);
+    const t = [];
+    if (set.has('door_forced')) t.push("trigger.event.data.kind == 'door_forced'");
+    if (set.has('door_stuck')) t.push("trigger.event.data.kind == 'door_stuck'");
+    if (set.has('remote_open')) t.push("trigger.event.data.kind == 'remote_open'");
+    if (set.has('granted')) {
+      t.push(
+        "(trigger.event.data.outcome == 'granted' and trigger.event.data.kind != 'remote_open')"
+      );
+    }
+    if (set.has('denied')) {
+      t.push(
+        "(trigger.event.data.outcome == 'denied' and trigger.event.data.kind not in ['door_forced', 'door_stuck'])"
+      );
+    }
+    return t;
+  }
+
+  function buildYaml(spec) {
+    const lines = [
+      'automation:',
+      '  - alias: ' + yamlQuote(spec.alias || 'CAP door alerts'),
+      '    mode: single',
+      '    trigger:',
+      '      - platform: event',
+      '        event_type: cap_access'
+    ];
+    if (spec.automation_id) {
+      lines.splice(2, 0, '    id: ' + yamlQuote(spec.automation_id));
+    }
+    const conditions = [];
+    const kinds = spec.event_kinds || [];
+    const allKinds = ['granted', 'denied', 'remote_open', 'door_forced', 'door_stuck'];
+    const tmpls = eventTemplates(kinds);
+    if (tmpls.length && kinds.length !== allKinds.length) {
+      if (tmpls.length === 1) {
+        conditions.push(
+          '      - condition: template',
+          '        value_template: ' + yamlQuote('{{ ' + tmpls[0] + ' }}')
+        );
+      } else {
+        conditions.push('      - condition: or', '        conditions:');
+        tmpls.forEach((t) => {
+          conditions.push(
+            '          - condition: template',
+            '            value_template: ' + yamlQuote('{{ ' + t + ' }}')
+          );
+        });
+      }
+    }
+    const doors = spec.door_ids || [];
+    if (doors.length === 1) {
+      const did = String(doors[0]).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      conditions.push(
+        '      - condition: template',
+        "        value_template: \"{{ trigger.event.data.door_id == '" + did + "' }}\""
+      );
+    } else if (doors.length > 1) {
+      const parts = doors.map((d) => {
+        const x = String(d).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        return "'" + x + "'";
+      });
+      conditions.push(
+        '      - condition: template',
+        '        value_template: "{{ trigger.event.data.door_id in [' +
+          parts.join(', ') +
+          '] }}"'
+      );
+    }
+    const when = spec.when || {};
+    let days = [];
+    if (when.mode === 'weekdays') days = ['mon', 'tue', 'wed', 'thu', 'fri'];
+    else if (when.mode === 'weekends') days = ['sat', 'sun'];
+    else if (when.mode === 'custom') days = when.days || [];
+    const after = when.time_start;
+    const before = when.time_end;
+    if (days.length || after || before) {
+      conditions.push('      - condition: time');
+      if (days.length) {
+        conditions.push('        weekday:');
+        days.forEach((d) => conditions.push('          - ' + d));
+      }
+      if (after) conditions.push('        after: ' + yamlQuote(after.length === 5 ? after + ':00' : after));
+      if (before) conditions.push('        before: ' + yamlQuote(before.length === 5 ? before + ':00' : before));
+    }
+    if (conditions.length) {
+      lines.push('    condition:');
+      lines.push.apply(lines, conditions);
+    }
+    const title = expandTemplate(spec.title_template || '{door}');
+    const message = expandTemplate(spec.message_template || '{message}');
+    const baseDelivery = Object.assign({}, spec.delivery || {});
+    const byEvent = spec.delivery_by_event || {};
+    const notify = spec.notify_services || [];
+    const targets = notify.length ? notify : ['notify.mobile_app_YOUR_PHONE'];
+    const overrideKinds = Object.keys(byEvent).filter((k) =>
+      severityHasOverride(byEvent[k])
+    );
+    const aid = spec.automation_id || 'cap_notify_preview';
+    const cam = (baseDelivery.camera_entity_id || '').trim();
+    const camMode = (baseDelivery.camera_mode || 'snapshot').trim();
+    let snapUrl = '';
+    lines.push('    action:');
+    if (cam && camMode !== 'stream') {
+      const safe = String(aid).replace(/[^a-zA-Z0-9_]+/g, '_').slice(0, 48) || 'cap_notify';
+      const fsPath = '/config/www/' + safe + '_snap.jpg';
+      snapUrl = '/local/' + safe + '_snap.jpg';
+      baseDelivery.camera_snapshot_url = snapUrl;
+      lines.push('      - service: camera.snapshot');
+      lines.push('        target:');
+      lines.push('          entity_id: ' + yamlQuote(cam));
+      lines.push('        data:');
+      lines.push('          filename: ' + yamlQuote(fsPath));
+      lines.push('      - delay:');
+      lines.push('          milliseconds: 1500');
+    }
+    if (overrideKinds.length) {
+      lines.push('      - choose:');
+      overrideKinds.forEach((kind) => {
+        const tmpls = eventTemplates([kind]);
+        lines.push('          - conditions:');
+        tmpls.forEach((t) => {
+          lines.push('              - condition: template');
+          lines.push('                value_template: ' + yamlQuote('{{ ' + t + ' }}'));
+        });
+        lines.push('            sequence:');
+        const companion = companionData(
+          Object.assign(mergeDelivery(baseDelivery, byEvent[kind]), {
+            camera_snapshot_url: snapUrl || baseDelivery.camera_snapshot_url
+          })
+        );
+        targets.forEach((svc) => {
+          emitNotifyAction(lines, svc, title, message, companion, 14);
+        });
+      });
+      lines.push('        default:');
+      const defCompanion = companionData(baseDelivery);
+      targets.forEach((svc) => {
+        emitNotifyAction(lines, svc, title, message, defCompanion, 10);
+      });
+    } else {
+      const companion = companionData(baseDelivery);
+      targets.forEach((svc) => {
+        emitNotifyAction(lines, svc, title, message, companion, 6);
+      });
+    }
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  function companionData(d) {
+    const out = {};
+    const ios = (d.ios_interruption || '').trim();
+    if (ios === 'passive' || ios === 'active' || ios === 'time-sensitive' || ios === 'critical') {
+      const push = { 'interruption-level': ios };
+      if (ios === 'critical') {
+        push.sound = { name: 'default', critical: 1, volume: 1.0 };
+      }
+      out.push = push;
+    }
+    if (d.android_alarm_stream) {
+      out.ttl = 0;
+      out.priority = 'high';
+      out.channel = 'alarm_stream';
+    } else if (d.android_high_priority) {
+      out.ttl = 0;
+      out.priority = 'high';
+    }
+    if (d.sticky) out.sticky = true;
+    if (d.tag) out.tag = d.tag;
+    if (d.group) out.group = d.group;
+    if (d.camera_entity_id) {
+      if ((d.camera_mode || 'snapshot') === 'stream') {
+        out.image = '/api/camera_proxy/' + d.camera_entity_id;
+        out.entity_id = d.camera_entity_id;
+      } else if (d.camera_snapshot_url) {
+        const base = (d.image_public_base || '').replace(/\/+$/, '');
+        out.image =
+          base && d.camera_snapshot_url.indexOf('/') === 0
+            ? base + d.camera_snapshot_url
+            : d.camera_snapshot_url;
+      }
+    }
+    if (d.click_action) {
+      out.clickAction = d.click_action;
+      out.url = d.click_action;
+    }
+    const hasImage = !!out.image;
+    if (d.actions && d.actions.length && (d.actions_with_camera || !hasImage)) {
+      out.actions = d.actions;
+    }
+    return out;
+  }
+
+  function mergeDelivery(base, override) {
+    const out = Object.assign({}, base || {});
+    const o = override || {};
+    ['ios_interruption', 'android_high_priority', 'android_alarm_stream', 'sticky'].forEach(
+      (k) => {
+        if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k];
+      }
+    );
+    return out;
+  }
+
+  function severityHasOverride(sev) {
+    if (!sev) return false;
+    if ((sev.ios_interruption || '').trim()) return true;
+    if (sev.android_alarm_stream || sev.android_high_priority || sev.sticky) return true;
+    return false;
+  }
+
+  function emitNotifyAction(lines, svc, title, message, companion, indent) {
+    const pad = ' '.repeat(indent);
+    lines.push(pad + '- service: ' + svc);
+    lines.push(pad + '  data:');
+    lines.push(pad + '    title: ' + yamlQuote(title));
+    lines.push(pad + '    message: ' + yamlQuote(message));
+    if (companion && Object.keys(companion).length) {
+      lines.push(pad + '    data:');
+      emitNestedYaml(lines, companion, indent + 6);
+    }
+  }
+
+  function emitNestedYaml(lines, obj, indent) {
+    const pad = ' '.repeat(indent);
+    Object.keys(obj).forEach((k) => {
+      const v = obj[k];
+      if (Array.isArray(v)) {
+        lines.push(pad + k + ':');
+        v.forEach((item) => {
+          if (item && typeof item === 'object') {
+            const keys = Object.keys(item);
+            if (!keys.length) {
+              lines.push(pad + '  - {}');
+              return;
+            }
+            const first = keys[0];
+            lines.push(pad + '  - ' + first + ': ' + yamlQuote(String(item[first])));
+            keys.slice(1).forEach((rk) => {
+              lines.push(pad + '    ' + rk + ': ' + yamlQuote(String(item[rk])));
+            });
+          } else {
+            lines.push(pad + '  - ' + yamlQuote(String(item)));
+          }
+        });
+      } else if (v && typeof v === 'object') {
+        lines.push(pad + k + ':');
+        emitNestedYaml(lines, v, indent + 2);
+      } else if (typeof v === 'boolean') {
+        lines.push(pad + k + ': ' + (v ? 'true' : 'false'));
+      } else if (typeof v === 'number') {
+        lines.push(pad + k + ': ' + v);
+      } else {
+        lines.push(pad + k + ': ' + yamlQuote(String(v)));
+      }
+    });
+  }
+
+  function updateMsgPreview() {
+    const t = el('titleTemplate').value || '';
+    const m = el('messageTemplate').value || '';
+    el('msgPreview').textContent =
+      'Example: “' +
+      t
+        .replace(/\{user\}/g, 'Jane')
+        .replace(/\{door\}/g, 'Lab')
+        .replace(/\{time\}/g, '2026-08-13 15:40')
+        .replace(/\{message\}/g, 'Granted — Jane')
+        .replace(/\{outcome\}/g, 'granted')
+        .replace(/\{kind\}/g, 'check_access')
+        .replace(/\{reason\}/g, '') +
+      '” / “' +
+      m
+        .replace(/\{user\}/g, 'Jane')
+        .replace(/\{door\}/g, 'Lab')
+        .replace(/\{time\}/g, '2026-08-13 15:40')
+        .replace(/\{message\}/g, 'Granted — Jane')
+        .replace(/\{outcome\}/g, 'granted')
+        .replace(/\{kind\}/g, 'check_access')
+        .replace(/\{reason\}/g, '') +
+      '”';
+  }
+
+  function renderYaml() {
+    updateMsgPreview();
+    el('out').textContent = buildYaml(collectSpec());
+  }
+
+  function edgeBase() {
+    if (isEdge) return '';
+    return (el('edgeUrl').value || '').trim().replace(/\/+$/, '');
+  }
+
+  function edgeHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    if (!isEdge) {
+      const token = (el('edgeToken').value || '').trim();
+      if (token) headers.Authorization = 'Bearer ' + token;
+    }
+    return headers;
+  }
+
+  async function edgeFetch(path, opts) {
+    const base = edgeBase();
+    if (!isEdge && !base) throw new Error('Edge URL required');
+    if (!isEdge && !(el('edgeToken').value || '').trim()) {
+      throw new Error('Edge token required');
+    }
+    const res = await fetch(base + path, Object.assign({ headers: edgeHeaders() }, opts || {}));
+    let body = null;
+    try {
+      body = await res.json();
+    } catch (e) {
+      body = {};
+    }
+    if (!res.ok) {
+      const msg = (body && (body.error || body.detail)) || ('HTTP ' + res.status);
+      throw new Error(msg);
+    }
+    return body;
+  }
+
+  function fillSelect(selectEl, items, valueKey, labelKey) {
+    const prev = new Set(selectedValues(selectEl));
+    selectEl.innerHTML = '';
+    (items || []).forEach((item) => {
+      const opt = document.createElement('option');
+      if (typeof item === 'string') {
+        opt.value = item;
+        opt.textContent = item;
+      } else {
+        opt.value = item[valueKey];
+        opt.textContent = item[labelKey] || item[valueKey];
+      }
+      if (prev.has(opt.value)) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+  }
+
+  function setMulti(selectEl, values) {
+    const want = new Set(values || []);
+    Array.from(selectEl.options).forEach((o) => {
+      o.selected = want.has(o.value);
+    });
+  }
+
+  function setEvents(kinds) {
+    const want = new Set(kinds || []);
+    document.querySelectorAll('#eventChecks input').forEach((c) => {
+      c.checked = want.has(c.value);
+    });
+  }
+
+  function applySpec(spec) {
+    if (!spec) return;
+    el('automationId').value = spec.automation_id || '';
+    el('alias').value = spec.alias || 'CAP door alerts';
+    setMulti(el('doors'), spec.door_ids || []);
+    setEvents(spec.event_kinds || []);
+    const when = spec.when || {};
+    el('whenMode').value = when.mode || 'any';
+    syncWhenUi();
+    if (when.mode === 'custom') setMulti(el('customDays'), when.days || []);
+    el('timeStart').value = (when.time_start || '').slice(0, 5);
+    el('timeEnd').value = (when.time_end || '').slice(0, 5);
+    setMulti(el('notify'), spec.notify_services || []);
+    el('titleTemplate').value = spec.title_template || '{door}';
+    el('messageTemplate').value = spec.message_template || '{message}';
+    el('msgPreset').value = 'custom';
+    Object.keys(PRESETS).forEach((id) => {
+      if (
+        PRESETS[id].title === el('titleTemplate').value &&
+        PRESETS[id].message === el('messageTemplate').value
+      ) {
+        el('msgPreset').value = id;
+      }
+    });
+    const del = spec.delivery || {};
+    el('iosInterruption').value = del.ios_interruption || '';
+    el('androidAlarm').checked = !!del.android_alarm_stream;
+    el('androidHigh').checked = !!(del.android_high_priority || del.android_alarm_stream);
+    el('stickyNotify').checked = !!del.sticky;
+    el('notifyTag').value = del.tag || '';
+    el('notifyGroup').value = del.group || '';
+    el('cameraEntity').value = del.camera_entity_id || '';
+    el('cameraMode').value = del.camera_mode || 'snapshot';
+    el('actionsWithCamera').checked = !!del.actions_with_camera;
+    el('imagePublicBase').value = del.image_public_base || suggestedHaBaseUrl || '';
+    el('absImageUrl').checked = !!(del.image_public_base || '').trim();
+    el('clickAction').value = del.click_action || '';
+    const acts = del.actions || [];
+    el('actCommand').checked = acts.some(
+      (a) => (a.title || '').toLowerCase().indexOf('command') >= 0
+    );
+    el('actHa').checked = acts.some(
+      (a) =>
+        (a.title || '').toLowerCase().indexOf('home assistant') >= 0 ||
+        a.uri === '/lovelace'
+    );
+    const customs = acts.filter((a) => {
+      const t = (a.title || '').toLowerCase();
+      return t.indexOf('command') < 0 && a.uri !== '/lovelace' && t.indexOf('home assistant') < 0;
+    });
+    el('actCustom1').checked = !!customs[0];
+    el('actCustom1Title').value = customs[0] ? customs[0].title : '';
+    el('actCustom1Uri').value = customs[0] ? customs[0].uri : '';
+    el('actCustom2').checked = !!customs[1];
+    el('actCustom2Title').value = customs[1] ? customs[1].title : '';
+    el('actCustom2Uri').value = customs[1] ? customs[1].uri : '';
+    syncCustomActionUi();
+    const byEvent = spec.delivery_by_event || {};
+    const hasPer = Object.keys(byEvent).some((k) => severityHasOverride(byEvent[k]));
+    el('perEventDelivery').checked = hasPer;
+    renderPerEventRows(byEvent);
+    if (spec.automation_id) el('editAutomation').value = spec.automation_id;
+    renderYaml();
+  }
+
+  function resetNew() {
+    el('automationId').value = '';
+    el('editAutomation').value = '';
+    el('alias').value = 'CAP door alerts';
+    Array.from(el('doors').options).forEach((o) => (o.selected = false));
+    setEvents(['granted', 'denied', 'door_forced', 'door_stuck']);
+    el('whenMode').value = 'any';
+    syncWhenUi();
+    el('timeStart').value = '';
+    el('timeEnd').value = '';
+    el('titleTemplate').value = '{door}';
+    el('messageTemplate').value = '{message}';
+    el('msgPreset').value = 'default';
+    el('iosInterruption').value = '';
+    el('androidHigh').checked = false;
+    el('androidAlarm').checked = false;
+    el('stickyNotify').checked = false;
+    el('notifyTag').value = '';
+    el('notifyGroup').value = '';
+    el('cameraEntity').value = '';
+    el('cameraMode').value = 'snapshot';
+    el('actionsWithCamera').checked = false;
+    el('absImageUrl').checked = false;
+    el('imagePublicBase').value = suggestedHaBaseUrl || '';
+    el('clickAction').value = '';
+    el('actCommand').checked = false;
+    el('actHa').checked = false;
+    el('actCustom1').checked = false;
+    el('actCustom2').checked = false;
+    el('actCustom1Title').value = '';
+    el('actCustom1Uri').value = '';
+    el('actCustom2Title').value = '';
+    el('actCustom2Uri').value = '';
+    syncCustomActionUi();
+    el('perEventDelivery').checked = false;
+    renderPerEventRows({});
+    renderYaml();
+    setStatus(el('actionStatus'), 'Editing a new automation.', 'ok');
+  }
+
+  function syncWhenUi() {
+    el('customDaysWrap').style.display =
+      el('whenMode').value === 'custom' ? 'block' : 'none';
+  }
+
+  function fillCapAutomations(items) {
+    const sel = el('editAutomation');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">— New automation —</option>';
+    (items || []).forEach((a) => {
+      const opt = document.createElement('option');
+      opt.value = a.automation_id;
+      opt.textContent = (a.alias || a.automation_id) + ' (' + a.automation_id + ')';
+      sel.appendChild(opt);
+    });
+    if (cur) sel.value = cur;
+  }
+
+  async function loadOptions(opts) {
+    const quiet = !!(opts && opts.quiet);
+    if (!quiet) {
+      setStatus(el('connStatus'), 'Loading…', '');
+      if (el('edgeStatusHint')) el('edgeStatusHint').textContent = 'Loading from Home Assistant…';
+    }
+    try {
+      if (!isEdge) {
+        sessionStorage.setItem(STORAGE_URL, edgeBase());
+        sessionStorage.setItem(STORAGE_TOKEN, (el('edgeToken').value || '').trim());
+      }
+      const data = await edgeFetch('/api/ha/builder_options');
+      fillSelect(el('doors'), data.doors || [], 'door_id', 'name');
+      const services = data.notify_services || [];
+      fillSelect(el('notify'), services, null, null);
+      const cams = [{ entity_id: '', name: '— None —' }].concat(data.cameras || []);
+      fillSelect(el('cameraEntity'), cams, 'entity_id', 'name');
+      fillCapAutomations(data.cap_automations || []);
+      if (data.command_url) suggestedCommandUrl = data.command_url;
+      if (data.ha_base_url) {
+        suggestedHaBaseUrl = data.ha_base_url;
+        if (!el('imagePublicBase').value) el('imagePublicBase').value = data.ha_base_url;
+      }
+      if (data.event_delivery_presets) eventDeliveryPresets = data.event_delivery_presets;
+      el('manualNotifyWrap').style.display = services.length ? 'none' : 'block';
+      let msg =
+        (data.doors || []).length +
+        ' door(s), ' +
+        services.length +
+        ' notify, ' +
+        ((data.cameras || []).length) +
+        ' camera(s), ' +
+        ((data.cap_automations || []).length) +
+        ' CAP automation(s)';
+      if (data.ha_error) msg += ' — ' + data.ha_error;
+      setStatus(el('connStatus'), msg, data.ha_ready ? 'ok' : 'err');
+      if (el('edgeStatusHint')) {
+        el('edgeStatusHint').textContent = msg;
+        el('edgeStatusHint').className = 'hint ' + (data.ha_ready ? 'ok' : 'err');
+      }
+      const ver = data.agent_version || CAP.agentVersion || '';
+      if (el('agentVer')) el('agentVer').textContent = ver ? 'Edge ' + ver : '';
+      const pill = el('haPill');
+      if (pill) {
+        pill.textContent = data.ha_ready ? 'HA ready' : 'HA not ready';
+        pill.className = 'pill ' + (data.ha_ready ? 'ok' : 'warn');
+      }
+      if (data.ha_base_url && String(data.ha_base_url).indexOf('https://') === 0) {
+        el('absImageUrl').checked = true;
+        el('imagePublicBase').value = data.ha_base_url;
+      }
+      renderPerEventRows();
+      renderYaml();
+    } catch (err) {
+      el('manualNotifyWrap').style.display = 'block';
+      setStatus(el('connStatus'), String(err.message || err), 'err');
+    }
+  }
+
+  async function loadAutomation(aid) {
+    if (!aid) {
+      resetNew();
+      return;
+    }
+    setStatus(el('actionStatus'), 'Loading automation…', '');
+    try {
+      const data = await edgeFetch('/api/ha/automations/' + encodeURIComponent(aid));
+      applySpec(data.spec || {});
+      setStatus(el('actionStatus'), 'Loaded ' + aid + ' — edit and Install to update.', 'ok');
+    } catch (err) {
+      setStatus(el('actionStatus'), 'Load failed: ' + (err.message || err), 'err');
+    }
+  }
+
+  async function installAutomation() {
+    const spec = collectSpec();
+    if (!spec.notify_services.length) {
+      setStatus(el('actionStatus'), 'Select or type at least one notify service.', 'err');
+      return;
+    }
+    if (!spec.event_kinds.length) {
+      setStatus(el('actionStatus'), 'Select at least one event type.', 'err');
+      return;
+    }
+    setStatus(el('actionStatus'), spec.automation_id ? 'Updating…' : 'Installing…', '');
+    try {
+      const data = await edgeFetch('/api/ha/automations/install', {
+        method: 'POST',
+        body: JSON.stringify(spec)
+      });
+      if (data.yaml) el('out').textContent = data.yaml;
+      if (data.automation_id) {
+        el('automationId').value = data.automation_id;
+        await loadOptions();
+        el('editAutomation').value = data.automation_id;
+      }
+      setStatus(
+        el('actionStatus'),
+        (data.updated ? 'Updated: ' : 'Installed: ') +
+          (data.alias || 'automation') +
+          ' (id ' +
+          (data.automation_id || '') +
+          '). Check HA → Settings → Automations.',
+        'ok'
+      );
+    } catch (err) {
+      setStatus(el('actionStatus'), 'Install failed: ' + (err.message || err), 'err');
+      renderYaml();
+    }
+  }
+
+  /* btnLoad → boot */
+  el('btnClearConn').addEventListener('click', () => {
+    sessionStorage.removeItem(STORAGE_URL);
+    sessionStorage.removeItem(STORAGE_TOKEN);
+    el('edgeUrl').value = window.location.origin;
+    el('edgeToken').value = '';
+    setStatus(el('connStatus'), 'Cleared.', '');
+  });
+  /* btnPreview → wireSection7 */
+  /* btnCopy → wireSection7 */
+  /* btnInstall → wireSection7 */
+  /* btnNew → wireSection7 */
+  el('editAutomation').addEventListener('change', () => {
+    loadAutomation(el('editAutomation').value);
+  });
+  el('msgPreset').addEventListener('change', () => {
+    const p = PRESETS[el('msgPreset').value];
+    if (p) {
+      el('titleTemplate').value = p.title;
+      el('messageTemplate').value = p.message;
+      renderYaml();
+    }
+  });
+  el('whenMode').addEventListener('change', () => {
+    syncWhenUi();
+    renderYaml();
+  });
+  [
+    'alias',
+    'doors',
+    'notify',
+    'manualNotify',
+    'customDays',
+    'timeStart',
+    'timeEnd',
+    'titleTemplate',
+    'messageTemplate',
+    'iosInterruption',
+    'notifyTag',
+    'notifyGroup',
+    'cameraEntity',
+    'cameraMode',
+    'clickAction',
+    'actCustom1Title',
+    'actCustom1Uri',
+    'actCustom2Title',
+    'actCustom2Uri'
+  ].forEach((id) => {
+    el(id).addEventListener('input', renderYaml);
+    el(id).addEventListener('change', renderYaml);
+  });
+  ['androidHigh', 'androidAlarm', 'stickyNotify', 'actCommand', 'actHa', 'absImageUrl', 'actionsWithCamera'].forEach((id) => {
+    el(id).addEventListener('change', () => {
+      if (id === 'androidAlarm' && el('androidAlarm').checked) {
+        el('androidHigh').checked = true;
+      }
+      renderYaml();
+    });
+  });
+  ['actCustom1', 'actCustom2'].forEach((id) => {
+    el(id).addEventListener('change', () => {
+      syncCustomActionUi();
+      renderYaml();
+    });
+  });
+  el('perEventDelivery').addEventListener('change', () => {
+    renderPerEventRows(el('perEventDelivery').checked ? null : {});
+    renderYaml();
+  });
+  document.querySelectorAll('#eventChecks input').forEach((c) => {
+    c.addEventListener('change', () => {
+      renderPerEventRows();
+      renderYaml();
+    });
+  });
+
+  async function refreshThen(fn) {
+    try {
+      await loadOptions({ quiet: true });
+    } catch (e) {}
+    return fn();
+  }
+
+  function wireSection7() {
+    el('btnPreview').addEventListener('click', () =>
+      refreshThen(() => {
+        renderYaml();
+        setStatus(el('actionStatus'), 'YAML updated.', 'ok');
+      })
+    );
+    el('btnCopy').addEventListener('click', () =>
+      refreshThen(async () => {
+        const text = el('out').textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          setStatus(el('actionStatus'), 'YAML copied.', 'ok');
+        } catch (e) {
+          prompt('Copy this YAML:', text);
+        }
+      })
+    );
+    el('btnInstall').addEventListener('click', () => refreshThen(installAutomation));
+    el('btnNew').addEventListener('click', () => refreshThen(resetNew));
+  }
+
+  function initAccordion() {
+    const root = document.querySelector('main') || document;
+    if (root.dataset.accBound) return;
+    root.dataset.accBound = '1';
+    root.addEventListener('click', (ev) => {
+      const head = ev.target && ev.target.closest ? ev.target.closest('.acc-head') : null;
+      if (!head || !root.contains(head)) return;
+      const panel = head.closest('[data-accordion]');
+      if (!panel || panel.classList.contains('hidden')) return;
+      ev.preventDefault();
+      const panels = Array.from(root.querySelectorAll('[data-accordion]')).filter(
+        (p) => !p.classList.contains('hidden')
+      );
+      const willOpen = !panel.classList.contains('open');
+      panels.forEach((p) => {
+        p.classList.remove('open');
+        const h = p.querySelector('.acc-head');
+        if (h) h.setAttribute('aria-expanded', 'false');
+      });
+      if (willOpen) {
+        panel.classList.add('open');
+        head.setAttribute('aria-expanded', 'true');
+      }
+    });
+  }
+
+  if (isEdge) {
+    if (el('connectPanel')) el('connectPanel').classList.add('hidden');
+    if (el('statusPanelEdge')) el('statusPanelEdge').classList.remove('hidden');
+    if (el('edgeUrl')) el('edgeUrl').value = window.location.origin;
+    if (el('agentVer') && CAP.agentVersion) el('agentVer').textContent = 'Edge ' + CAP.agentVersion;
+    // Connect is hidden — keep it out of the accordion group.
+    if (el('connectPanel')) {
+      el('connectPanel').removeAttribute('data-accordion');
+      el('connectPanel').classList.remove('open');
+    }
+  } else {
+    if (el('statusPanelEdge')) el('statusPanelEdge').classList.add('hidden');
+    el('edgeUrl').value = sessionStorage.getItem(STORAGE_URL) || '';
+    el('edgeToken').value = sessionStorage.getItem(STORAGE_TOKEN) || '';
+  }
+  syncWhenUi();
+  if (typeof syncCustomActionUi === 'function') syncCustomActionUi();
+  renderYaml();
+  if (el('btnRefresh')) el('btnRefresh').addEventListener('click', () => loadOptions());
+  if (el('btnLoad')) el('btnLoad').addEventListener('click', () => loadOptions());
+  initAccordion();
+  wireSection7();
+  loadOptions().catch(function () {});
+})();
+  </script>
+</body>
+</html>
