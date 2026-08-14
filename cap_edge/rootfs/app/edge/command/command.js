@@ -686,9 +686,7 @@
   function doorGlyphHtml(className, opts) {
     const cls = className || "door-glyph";
     const kind = typeof opts === "object" && opts ? opts : { cover: !!opts };
-    if (kind.lock) {
-      return `<div class="${cls}" aria-hidden="true"><div class="lock-body"><span class="lock-shackle"></span><span class="lock-keyhole"></span></div></div>`;
-    }
+    // Z-Wave / Zigbee locks use the same door glyph as ESP32 doors (not padlock).
     if (kind.cover) {
       return `<div class="${cls}" aria-hidden="true"><div class="rollup-frame"><div class="rollup-barrel"></div><div class="rollup-curtain"><span class="rollup-slat"></span><span class="rollup-slat"></span><span class="rollup-slat"></span><span class="rollup-slat"></span><span class="rollup-slat"></span></div></div></div>`;
     }
@@ -702,7 +700,6 @@
     return [
       "door-glyph",
       cover ? "rollup" : "",
-      lock ? "padlock" : "",
       vis.open ? "open" : "",
       vis.unlocked ? "unlocked" : "",
       ha === "opening" || ha === "unlocking" ? "opening" : "",
@@ -1706,17 +1703,25 @@
       });
     } else if (!state.edit) {
       tile.addEventListener("click", () => {
-        if (!foot.online || !door.is_active) return;
+        const live = getDoor(door.door_id) || door;
+        const stNow = effectiveStatus(live.status || {});
+        const footNow = footConnectivityHtml(live, stNow, doorVisual(stNow, live));
+        if (!footNow.online || !live.is_active) return;
         if (!canInteract()) {
           alert("You do not have permission to open doors.");
           return;
         }
-        if (cover) {
-          controlCover(door.door_id, coverIsOpenish(st) ? "close" : "open", tile);
-        } else if (lock) {
-          controlLock(door.door_id, lockIsUnlockedish(st) ? "lock" : "unlock", tile);
+        if (isCoverDoor(live)) {
+          controlCover(live.door_id, coverIsOpenish(stNow) ? "close" : "open", tile);
+        } else if (isLockDoor(live)) {
+          // Re-read status each click — patchDoorTile does not rebuild this handler.
+          controlLock(
+            live.door_id,
+            lockIsUnlockedish(stNow) ? "lock" : "unlock",
+            tile
+          );
         } else {
-          openDoor(door.door_id, tile);
+          openDoor(live.door_id, tile);
         }
       });
     }
@@ -1735,7 +1740,12 @@
       return;
     }
     if (isLockDoor(door)) {
-      await controlLock(doorId, "unlock", tileEl);
+      const stNow = effectiveStatus(door.status || {});
+      await controlLock(
+        doorId,
+        lockIsUnlockedish(stNow) ? "lock" : "unlock",
+        tileEl
+      );
       return;
     }
     if (door.status && door.status.deny_all) {
