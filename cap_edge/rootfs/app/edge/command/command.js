@@ -86,6 +86,7 @@
     popFraudAccountEmpty: document.getElementById("popFraudAccountEmpty"),
     popFraudGrantEmpty: document.getElementById("popFraudGrantEmpty"),
     popFraudMeta: document.getElementById("popFraudMeta"),
+    popFraudDownload: document.getElementById("popFraudDownload"),
     liveModal: document.getElementById("liveModal"),
     liveTitle: document.getElementById("liveTitle"),
     liveSub: document.getElementById("liveSub"),
@@ -2008,6 +2009,24 @@
       if (pane) pane.classList.remove("has-image");
     });
     if (els.popFraudMeta) els.popFraudMeta.textContent = "";
+    if (els.popFraudDownload) els.popFraudDownload.classList.add("hidden");
+  }
+
+  async function downloadAuthBlob(url, filename) {
+    if (!url || !token()) return;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token()}`, Accept: "image/*" },
+    });
+    if (!res.ok) throw new Error("Download failed");
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    const obj = URL.createObjectURL(blob);
+    a.href = obj;
+    a.download = filename || "grant_still.jpg";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(obj), 2000);
   }
 
   async function renderFraudCompare(door) {
@@ -2051,6 +2070,22 @@
           }
           grant.removeAttribute("src");
           if (pane) pane.classList.remove("has-image");
+        }
+      }
+      if (els.popFraudDownload) {
+        if (data.has_grant_still && data.grant_still_url) {
+          els.popFraudDownload.classList.remove("hidden");
+          const dl =
+            data.download_url ||
+            `${data.grant_still_url}${data.grant_still_url.includes("?") ? "&" : "?"}download=1`;
+          els.popFraudDownload.onclick = (e) => {
+            e.stopPropagation();
+            downloadAuthBlob(dl, `grant_${door.door_id}.jpg`).catch((err) =>
+              alert(err.message || "Download failed")
+            );
+          };
+        } else {
+          els.popFraudDownload.classList.add("hidden");
         }
       }
       if (els.popFraudMeta) {

@@ -1149,6 +1149,16 @@ body.is-fullscreen .top {
   text-transform: uppercase;
   color: var(--muted, #9aa4b2);
   margin-bottom: 0.45rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.fraud-compare-head .btn {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.45rem;
 }
 .fraud-compare-grid {
   display: grid;

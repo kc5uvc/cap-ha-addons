@@ -1654,11 +1654,13 @@ class CommandApi:
             return {"error": f"Snapshot failed: {detail}"}, 502
         at = time.time()
         kind_l = (kind or "snapshot").strip().lower() or "snapshot"
-        door_label = (
-            door_name
-            or (row["name"] if "name" in row.keys() else None)
-            or door_id
-        )
+        door_label = (door_name or "").strip()
+        if not door_label:
+            try:
+                door_label = str(row["name"] or "").strip()
+            except Exception:
+                door_label = ""
+        door_label = door_label or str(door_id)
         if kind_l == "grant":
             try:
                 from edge.image_stamp import grant_stamp_lines, stamp_jpeg
@@ -1787,13 +1789,18 @@ class CommandApi:
                 "has_grant_still": has_still,
                 "has_account_photo": bool(has_photo and uid is not None),
                 "account_photo_url": photo_url if uid is not None else None,
-                "grant_still_url": (
-                    f"/api/doors/{door_id}/camera/grant_still" if has_still else None
-                ),
-                "kind": "grant",
-            },
-            200,
-        )
+            "grant_still_url": (
+                f"/api/doors/{door_id}/camera/grant_still" if has_still else None
+            ),
+            "download_url": (
+                f"/api/doors/{door_id}/camera/grant_still?download=1"
+                if has_still
+                else None
+            ),
+            "kind": "grant",
+        },
+        200,
+    )
 
     def _photo_url_for_user(self, uid) -> Optional[str]:
         if uid is None:

@@ -7,7 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 COMMAND_ROOT = Path(__file__).resolve().parent / "command"
 SUPPORT_ROOT = Path(__file__).resolve().parent / "support"
@@ -76,13 +76,22 @@ def start_server(
             except Exception:
                 return None
 
-        def _send_bytes(self, status: int, data: bytes, content_type: str):
+        def _send_bytes(
+            self,
+            status: int,
+            data: bytes,
+            content_type: str,
+            extra_headers: Optional[Dict[str, str]] = None,
+        ):
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Cache-Control", "no-cache")
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(data)
             except Exception as exc:
@@ -658,7 +667,14 @@ def start_server(
                 if status != 200 or not raw:
                     self._send(status if status else 404, {"error": "No grant still"})
                     return
-                self._send_bytes(200, raw, mime or "image/jpeg")
+                qs = parse_qs(parsed.query or "")
+                as_dl = (qs.get("download") or [""])[0] in ("1", "true", "yes")
+                extra = {}
+                if as_dl:
+                    extra["Content-Disposition"] = (
+                        f'attachment; filename="grant_{door_id}.jpg"'
+                    )
+                self._send_bytes(200, raw, mime or "image/jpeg", extra_headers=extra)
                 return
 
             if path.startswith("/api/doors/") and path.endswith("/camera/grant_compare"):
