@@ -68,7 +68,9 @@ Command UI: `http://<ha-host>:8080/command/`.
 
 Supervisor owns add-on updates. Edge **OTA is disabled** inside this container (`CAP_EDGE_NO_AUTO_UPDATE=1`).
 
-**Open Edge Command** from CAP Cloud uses the phone-home LAN URL. Add-on **0.7.84+** reports the **HAOS host** IP (not the internal `172.30.x` Docker address). Port **8080** must stay published on the host.
+**Open Edge Command** from CAP Cloud uses the phone-home LAN URL. Add-on **0.7.84+** reports the **HAOS host** IP (not the internal `172.30.x` Docker address). Requires `hassio_api: true`. Port **8080** must stay published on the host. If CAP still prompts for an IP once, enter the HA LAN address — it is saved; or set **`reported_host`** in add-on options.
+
+Command camera tiles: update to **0.7.88+** (contain / enlarge / no empty black bars). Stale “Command not licensed” with Command set in Admin: **0.7.87+**.
 
 ## Shop Pi vs House HAOS
 
