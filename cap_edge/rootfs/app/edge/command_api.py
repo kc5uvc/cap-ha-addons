@@ -218,6 +218,13 @@ class CommandApi:
                 tier = "cloud"
             if tier not in ("cloud", "edge", "command"):
                 tier = "cloud"
+        # Prefer last phone-home cloud tier when replica is stale (common after OTA).
+        try:
+            cloud_tier = (self.get_meta("cloud_deployment_tier") or "").strip().lower()
+            if cloud_tier == "command" and tier != "command":
+                tier = "command"
+        except Exception:
+            pass
         return {
             "ok": True,
             "service": "cap-edge",

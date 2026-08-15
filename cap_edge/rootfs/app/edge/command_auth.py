@@ -44,6 +44,7 @@ class CommandAuth:
         get_site_id,
         redeem_cloud_grant=None,
         fetch_photo_fn=None,
+        get_meta=None,
     ):
         self.replica = replica_conn
         self.data_dir = Path(data_dir)
@@ -51,6 +52,7 @@ class CommandAuth:
         self.get_site_id = get_site_id
         self._redeem_cloud_grant = redeem_cloud_grant
         self._fetch_photo_fn = fetch_photo_fn
+        self.get_meta = get_meta
         self._secret_path = self.data_dir / "command_session_secret"
         self._secret = self._load_or_create_secret()
         self._failures: Dict[str, list] = {}  # key -> [timestamps]
@@ -90,7 +92,17 @@ class CommandAuth:
         return bool(row)
 
     def command_licensed(self) -> bool:
-        return self.site_deployment_tier() == "command"
+        if self.site_deployment_tier() == "command":
+            return True
+        # Stale replica after OTA: phone-home may already know Command.
+        if callable(self.get_meta):
+            try:
+                meta = (self.get_meta("cloud_deployment_tier") or "").strip().lower()
+                if meta == "command":
+                    return True
+            except Exception:
+                pass
+        return False
 
     def _command_not_licensed(self) -> Tuple[Dict[str, Any], int]:
         if not self.site_row_present():
@@ -243,8 +255,8 @@ class CommandAuth:
         self, grant: str, *, client_ip: Optional[str] = None
     ) -> Tuple[Dict[str, Any], int]:
         """Redeem a CAP-minted assist grant (Super Admin / online assist)."""
-        if not self.command_licensed():
-            return self._command_not_licensed()
+        # Do not gate on local replica tier — CAP already required Command when
+        # minting the grant. Stale local tier was blocking Open Edge Command.
         raw = (grant or "").strip()
         key = self._rate_key("cloud-grant", client_ip)
         if not raw:
@@ -268,6 +280,19 @@ class CommandAuth:
         if not rights.get("command_view"):
             self._record_failure(key)
             return {"error": "Assist code has no Command access"}, 403
+        # Heal sticky wrong tier so /health and Command APIs unlock immediately.
+        try:
+            self.replica.execute(
+                """
+                UPDATE sites
+                SET deployment_tier = 'command'
+                WHERE deployment_tier IS NULL
+                   OR LOWER(TRIM(deployment_tier)) != 'command'
+                """
+            )
+            self.replica.commit()
+        except Exception:
+            pass
         uid = claims.get("user_id")
         if uid is None:
             uid = claims.get("uid")

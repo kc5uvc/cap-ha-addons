@@ -2921,6 +2921,11 @@
       const r = await fetch("/health");
       const h = await r.json();
       if (h && h.command === false) {
+        // CAP Open Edge Command handoff is already Command-tier gated in cloud —
+        // don't block auto-login when the local replica tier is stale.
+        if (urlGrant) {
+          return true;
+        }
         clearSession();
         showGate(
           "CAP Command is not licensed for this site — set deployment tier to Command in Admin."

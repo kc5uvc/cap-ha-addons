@@ -768,6 +768,7 @@ def main() -> int:
         get_site_id=get_site_id,
         redeem_cloud_grant=redeem_cloud_grant,
         fetch_photo_fn=fetch_session_photo,
+        get_meta=state.get,
     )
 
     command = CommandApi(
@@ -1432,6 +1433,7 @@ def main() -> int:
             cloud_tier = (resp.get("deployment_tier") or "").strip().lower()
             if cloud_tier in ("cloud", "edge", "command"):
                 try:
+                    state.set("cloud_deployment_tier", cloud_tier)
                     local_row = state.conn.execute(
                         "SELECT deployment_tier FROM sites LIMIT 1"
                     ).fetchone()
@@ -1443,8 +1445,21 @@ def main() -> int:
                     if local_tier != cloud_tier:
                         print(
                             f"[replica] deployment_tier mismatch "
-                            f"local={local_tier or '∅'} cloud={cloud_tier} — forcing pull"
+                            f"local={local_tier or '∅'} cloud={cloud_tier} — "
+                            f"patching local + forcing pull"
                         )
+                        try:
+                            if local_row:
+                                state.conn.execute(
+                                    "UPDATE sites SET deployment_tier = ?",
+                                    (cloud_tier,),
+                                )
+                                state.conn.commit()
+                        except Exception as e:
+                            print(
+                                f"[replica] tier patch failed: {e}",
+                                file=sys.stderr,
+                            )
                         state.set("applied_replica_revision", -1)
                 except Exception as e:
                     print(f"[replica] tier check failed: {e}", file=sys.stderr)
