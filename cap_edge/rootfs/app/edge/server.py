@@ -648,6 +648,29 @@ def start_server(
                 self._send_bytes(200, raw, mime or "image/jpeg")
                 return
 
+            if path.startswith("/api/doors/") and path.endswith("/camera/grant_still"):
+                if not self._require_right("command_view"):
+                    return
+                door_id = unquote(
+                    path[len("/api/doors/") : -len("/camera/grant_still")]
+                )
+                raw, status, mime = command_api.get_grant_still_bytes(door_id)
+                if status != 200 or not raw:
+                    self._send(status if status else 404, {"error": "No grant still"})
+                    return
+                self._send_bytes(200, raw, mime or "image/jpeg")
+                return
+
+            if path.startswith("/api/doors/") and path.endswith("/camera/grant_compare"):
+                if not self._require_right("command_view"):
+                    return
+                door_id = unquote(
+                    path[len("/api/doors/") : -len("/camera/grant_compare")]
+                )
+                resp, status = command_api.grant_compare(door_id)
+                self._send(status, resp)
+                return
+
             if path.startswith("/api/doors/") and path.endswith("/camera/stream"):
                 if not self._require_right("command_view"):
                     return

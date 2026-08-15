@@ -80,6 +80,12 @@
     popSyncPinsBtn: document.getElementById("popSyncPinsBtn"),
     popDenyAll: document.getElementById("popDenyAll"),
     popCamera: document.getElementById("popCamera"),
+    popFraudCompare: document.getElementById("popFraudCompare"),
+    popFraudAccount: document.getElementById("popFraudAccount"),
+    popFraudGrant: document.getElementById("popFraudGrant"),
+    popFraudAccountEmpty: document.getElementById("popFraudAccountEmpty"),
+    popFraudGrantEmpty: document.getElementById("popFraudGrantEmpty"),
+    popFraudMeta: document.getElementById("popFraudMeta"),
     liveModal: document.getElementById("liveModal"),
     liveTitle: document.getElementById("liveTitle"),
     liveSub: document.getElementById("liveSub"),
@@ -1984,6 +1990,81 @@
       }
     }
     renderPopoverCamera(door);
+    renderFraudCompare(door);
+  }
+
+  function clearFraudCompare() {
+    const box = els.popFraudCompare;
+    if (!box) return;
+    box.classList.add("hidden");
+    [els.popFraudAccount, els.popFraudGrant].forEach((img) => {
+      if (!img) return;
+      img.removeAttribute("src");
+      if (img._blobUrl) {
+        try { URL.revokeObjectURL(img._blobUrl); } catch (e) { /* ignore */ }
+        img._blobUrl = null;
+      }
+      const pane = img.closest(".fraud-pane");
+      if (pane) pane.classList.remove("has-image");
+    });
+    if (els.popFraudMeta) els.popFraudMeta.textContent = "";
+  }
+
+  async function renderFraudCompare(door) {
+    const box = els.popFraudCompare;
+    if (!box) return;
+    if (!door || (!door.has_camera && !door.camera_provider)) {
+      clearFraudCompare();
+      return;
+    }
+    box.classList.remove("hidden");
+    try {
+      const data = await api(
+        `/api/doors/${encodeURIComponent(door.door_id)}/camera/grant_compare`
+      );
+      const acct = els.popFraudAccount;
+      const grant = els.popFraudGrant;
+      if (acct) {
+        const pane = acct.closest(".fraud-pane");
+        if (data.has_account_photo && data.account_photo_url) {
+          const ok = await loadAuthImage(acct, data.account_photo_url);
+          if (pane) pane.classList.toggle("has-image", !!ok);
+        } else {
+          if (acct._blobUrl) {
+            try { URL.revokeObjectURL(acct._blobUrl); } catch (e) { /* ignore */ }
+            acct._blobUrl = null;
+          }
+          acct.removeAttribute("src");
+          if (pane) pane.classList.remove("has-image");
+        }
+      }
+      if (grant) {
+        const pane = grant.closest(".fraud-pane");
+        if (data.has_grant_still && data.grant_still_url) {
+          const url = `${data.grant_still_url}${data.grant_still_url.includes("?") ? "&" : "?"}t=${Date.now()}`;
+          const ok = await loadAuthImage(grant, url);
+          if (pane) pane.classList.toggle("has-image", !!ok);
+        } else {
+          if (grant._blobUrl) {
+            try { URL.revokeObjectURL(grant._blobUrl); } catch (e) { /* ignore */ }
+            grant._blobUrl = null;
+          }
+          grant.removeAttribute("src");
+          if (pane) pane.classList.remove("has-image");
+        }
+      }
+      if (els.popFraudMeta) {
+        const who = data.user_hint || (data.user_id != null ? `User ${data.user_id}` : "");
+        const when = data.at ? formatSiteTime(data.at) : "";
+        const bits = [];
+        if (who) bits.push(who);
+        if (when) bits.push(when);
+        if (!data.has_grant_still) bits.push("Waiting for next grant still");
+        els.popFraudMeta.textContent = bits.join(" · ");
+      }
+    } catch (e) {
+      clearFraudCompare();
+    }
   }
 
   function renderPopoverCamera(door) {
@@ -1992,6 +2073,7 @@
     if (!door || (!door.has_camera && !door.camera_provider)) {
       slot.className = "camera-slot muted";
       slot.textContent = "No camera";
+      clearFraudCompare();
       return;
     }
     const snap =
@@ -2176,6 +2258,7 @@
         door.summary = recent.summary;
         state.doors.set(doorId, door);
       }
+      renderFraudCompare(door);
     } catch (e) {
       els.popRecent.innerHTML = `<li class="muted">${escapeHtml(e.message)}</li>`;
     }
@@ -2431,7 +2514,12 @@
       if (door) {
         door.camera_snapshot_url = p.snapshot_url || door.camera_snapshot_url;
         door.has_camera = true;
-        if (state.popDoorId === door.door_id) renderPopoverCamera(door);
+        if (state.popDoorId === door.door_id) {
+          renderPopoverCamera(door);
+          if ((p.kind || "") === "grant" || p.grant_still_url) {
+            renderFraudCompare(door);
+          }
+        }
         patchDoorTile(door);
       }
       return;

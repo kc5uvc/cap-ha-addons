@@ -172,6 +172,22 @@
         </label>
       </div>
       <div id="popCamera" class="camera-slot muted">No camera</div>
+      <div id="popFraudCompare" class="fraud-compare hidden" aria-live="polite">
+        <div class="fraud-compare-head">Entry check</div>
+        <div class="fraud-compare-grid">
+          <div class="fraud-pane">
+            <div class="fraud-label">Account</div>
+            <img id="popFraudAccount" alt="Account photo" />
+            <div id="popFraudAccountEmpty" class="fraud-empty muted">No photo on file</div>
+          </div>
+          <div class="fraud-pane">
+            <div class="fraud-label">Entry still</div>
+            <img id="popFraudGrant" alt="Entry still" />
+            <div id="popFraudGrantEmpty" class="fraud-empty muted">No entry still yet</div>
+          </div>
+        </div>
+        <p id="popFraudMeta" class="muted fraud-meta"></p>
+      </div>
       <h3 class="pop-h">Last 5 at this door</h3>
       <ul id="popRecent" class="recent-list"></ul>
       <button type="button" id="popOpenBtn" class="btn ghost wide">Open briefly (door timer)</button>
@@ -200,5 +216,5 @@
     </div>
   </div>
 
-  <script src="command.js?v=0.7.93"></script></body>
+  <script src="command.js?v=0.7.94"></script></body>
 </html>

@@ -1132,7 +1132,72 @@ body.is-fullscreen .top {
   display: flex;
   gap: 0.4rem;
   justify-content: center;
-  margin-top: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.4rem;
+}
+.fraud-compare {
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.6rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.12);
+}
+.fraud-compare.hidden { display: none; }
+.fraud-compare-head {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #9aa4b2);
+  margin-bottom: 0.45rem;
+}
+.fraud-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+.fraud-pane {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0b0f14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  aspect-ratio: 3 / 4;
+  min-height: 7rem;
+}
+.fraud-pane img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  display: none;
+  background: #0b0f14;
+}
+.fraud-pane.has-image img { display: block; }
+.fraud-pane.has-image .fraud-empty { display: none; }
+.fraud-label {
+  position: absolute;
+  top: 0.3rem;
+  left: 0.35rem;
+  z-index: 1;
+  font-size: 0.65rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #e8eef7;
+}
+.fraud-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem;
+  text-align: center;
+  font-size: 0.75rem;
+}
+.fraud-meta {
+  margin: 0.4rem 0 0;
+  font-size: 0.72rem;
 }
 .live-card {
   width: min(720px, 100%);

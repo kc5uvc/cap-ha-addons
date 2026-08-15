@@ -1569,6 +1569,18 @@ class CommandApi:
         root = Path(self.data_dir or ".") / "camera_snapshots"
         return root / f"{door_id}.jpg"
 
+    def _local_grant_still_path(self, door_id: str):
+        from pathlib import Path
+
+        root = Path(self.data_dir or ".") / "camera_snapshots" / "grants"
+        return root / f"{door_id}.jpg"
+
+    def _local_grant_meta_path(self, door_id: str):
+        from pathlib import Path
+
+        root = Path(self.data_dir or ".") / "camera_snapshots" / "grants"
+        return root / f"{door_id}.json"
+
     def schedule_camera_snapshot(
         self,
         door_id: str,
@@ -1576,6 +1588,8 @@ class CommandApi:
         user_id=None,
         source: str = "edge",
         kind: str = "snapshot",
+        user_hint: str = "",
+        door_name: str = "",
     ) -> None:
         """Async still capture — never blocks unlock."""
 
@@ -1587,6 +1601,8 @@ class CommandApi:
                     source=source,
                     kind=kind,
                     upload=True,
+                    user_hint=user_hint,
+                    door_name=door_name,
                 )
             except Exception as e:
                 print(f"[camera] snapshot failed door={door_id}: {e}", file=sys.stderr)
@@ -1601,19 +1617,31 @@ class CommandApi:
         source: str = "edge",
         kind: str = "snapshot",
         upload: bool = True,
+        user_hint: str = "",
+        door_name: str = "",
     ) -> Tuple[Dict[str, Any], int]:
         from edge.camera import camera_config_from_door_row, grab_snapshot
 
         try:
             row = self.replica.execute(
                 """
-                SELECT door_id, camera_provider, camera_config_json
+                SELECT door_id, name, camera_provider, camera_config_json
                 FROM doors WHERE door_id = ?
                 """,
                 (door_id,),
             ).fetchone()
         except Exception:
-            return {"error": "Camera columns missing — wait for replica"}, 503
+            # Older replica without name column — fall back.
+            try:
+                row = self.replica.execute(
+                    """
+                    SELECT door_id, camera_provider, camera_config_json
+                    FROM doors WHERE door_id = ?
+                    """,
+                    (door_id,),
+                ).fetchone()
+            except Exception:
+                return {"error": "Camera columns missing — wait for replica"}, 503
         if not row:
             return {"error": "Door not found"}, 404
         provider, cfg = camera_config_from_door_row(row)
@@ -1624,22 +1652,69 @@ class CommandApi:
         )
         if not jpeg:
             return {"error": f"Snapshot failed: {detail}"}, 502
+        at = time.time()
+        kind_l = (kind or "snapshot").strip().lower() or "snapshot"
+        door_label = (
+            door_name
+            or (row["name"] if "name" in row.keys() else None)
+            or door_id
+        )
+        if kind_l == "grant":
+            try:
+                from edge.image_stamp import grant_stamp_lines, stamp_jpeg
+
+                jpeg = stamp_jpeg(
+                    jpeg,
+                    lines=grant_stamp_lines(
+                        door_id=str(door_id),
+                        door_name=str(door_label or ""),
+                        user_id=user_id,
+                        user_hint=user_hint or "",
+                        kind="grant",
+                        at=at,
+                    ),
+                )
+            except Exception as e:
+                print(f"[camera] stamp skipped door={door_id}: {e}", file=sys.stderr)
         path = self._local_snapshot_path(door_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(jpeg)
+        grant_url = None
+        if kind_l == "grant":
+            gpath = self._local_grant_still_path(door_id)
+            gpath.parent.mkdir(parents=True, exist_ok=True)
+            gpath.write_bytes(jpeg)
+            meta = {
+                "door_id": str(door_id),
+                "user_id": user_id,
+                "user_hint": (user_hint or "")[:128] or None,
+                "source": (source or "")[:64] or None,
+                "kind": "grant",
+                "at": at,
+            }
+            try:
+                self._local_grant_meta_path(door_id).write_text(
+                    json.dumps(meta), encoding="utf-8"
+                )
+            except Exception:
+                pass
+            grant_url = f"/api/doors/{door_id}/camera/grant_still?t={int(at)}"
         self.hub.publish(
             "door.camera",
             {
                 "door_id": door_id,
-                "snapshot_url": f"/api/doors/{door_id}/camera/snapshot?t={int(time.time())}",
-                "at": time.time(),
+                "snapshot_url": f"/api/doors/{door_id}/camera/snapshot?t={int(at)}",
+                "grant_still_url": grant_url,
+                "kind": kind_l,
+                "user_id": user_id,
+                "at": at,
             },
         )
         if upload:
             def _bg_upload():
                 try:
                     self._upload_snapshot_to_cloud(
-                        door_id, jpeg, user_id=user_id, source=source, kind=kind
+                        door_id, jpeg, user_id=user_id, source=source, kind=kind_l
                     )
                 except Exception as e:
                     print(
@@ -1655,8 +1730,77 @@ class CommandApi:
             "door_id": door_id,
             "bytes": len(jpeg),
             "detail": detail,
+            "kind": kind_l,
             "snapshot_url": f"/api/doors/{door_id}/camera/snapshot",
+            "grant_still_url": (
+                f"/api/doors/{door_id}/camera/grant_still" if kind_l == "grant" else None
+            ),
         }, 200
+
+    def get_grant_still_bytes(
+        self, door_id: str
+    ) -> Tuple[Optional[bytes], int, str]:
+        path = self._local_grant_still_path(door_id)
+        if path.is_file():
+            return path.read_bytes(), 200, "image/jpeg"
+        return None, 404, "application/json"
+
+    def grant_compare(self, door_id: str) -> Tuple[Dict[str, Any], int]:
+        """Account photo + latest grant still URLs for Fraud Assist A."""
+        summary = self._summary(door_id)
+        uid = self._coerce_user_id(summary.get("last_user_id"))
+        meta: Dict[str, Any] = {}
+        mpath = self._local_grant_meta_path(door_id)
+        if mpath.is_file():
+            try:
+                raw = json.loads(mpath.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    meta = raw
+            except Exception:
+                meta = {}
+        meta_uid = self._coerce_user_id(meta.get("user_id"))
+        if meta_uid is not None:
+            uid = meta_uid
+        has_still = self._local_grant_still_path(door_id).is_file()
+        photo_url = None
+        has_photo = False
+        if uid is not None:
+            photo_url = self._photo_url_for_user(uid)
+            has_photo = bool(photo_url) or (
+                self.data_dir is not None
+                and bool(command_photo_url(self.data_dir, uid))
+            )
+            if not photo_url and has_photo:
+                photo_url = f"/api/command/user_photos/{uid}"
+        at = meta.get("at")
+        if at is None and has_still:
+            try:
+                at = self._local_grant_still_path(door_id).stat().st_mtime
+            except Exception:
+                at = None
+        return (
+            {
+                "door_id": str(door_id),
+                "user_id": uid,
+                "user_hint": meta.get("user_hint") or summary.get("last_actor"),
+                "at": at,
+                "has_grant_still": has_still,
+                "has_account_photo": bool(has_photo and uid is not None),
+                "account_photo_url": photo_url if uid is not None else None,
+                "grant_still_url": (
+                    f"/api/doors/{door_id}/camera/grant_still" if has_still else None
+                ),
+                "kind": "grant",
+            },
+            200,
+        )
+
+    def _photo_url_for_user(self, uid) -> Optional[str]:
+        if uid is None:
+            return None
+        if self.data_dir is not None and command_photo_url(self.data_dir, uid):
+            return f"/api/command/user_photos/{int(uid)}"
+        return f"/api/command/user_photos/{int(uid)}"
 
     def _upload_snapshot_to_cloud(
         self, door_id: str, jpeg: bytes, *, user_id=None, source: str, kind: str
@@ -1675,6 +1819,8 @@ class CommandApi:
             "X-CAP-Source": (source or "edge")[:64],
             "X-CAP-Kind": (kind or "snapshot")[:64],
         }
+        if (kind or "").strip().lower() == "grant":
+            headers["X-CAP-Stamped"] = "1"
         if user_id is not None:
             headers["X-CAP-User-Id"] = str(user_id)
         req = urllib.request.Request(url, data=jpeg, headers=headers, method="POST")

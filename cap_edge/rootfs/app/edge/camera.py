@@ -673,6 +673,125 @@ def resolve_synology_liveview(
     return {}, last_err
 
 
+def resolve_synology_snapshot_url(
+    cfg: Dict[str, Any],
+    *,
+    timeout: float = 3.5,
+) -> Tuple[Optional[str], str]:
+    """
+    Best-effort durable HTTP snapshot_url from SS Camera.GetInfo.
+
+    Older SS versions expose ``snapshot_path`` (often SID-bound). We only persist
+    a URL that returns JPEG *without* ``_sid`` — otherwise leave unset and keep
+    using GetSnapshot via the hot SID cache.
+
+    Returns (url_or_None, detail).
+    """
+    camera_id = cfg.get("camera_id")
+    if camera_id is None or str(camera_id).strip() == "":
+        return None, "missing_ss_camera"
+    last_err = "missing_ss_host"
+    for host in _synology_host_candidates(cfg):
+        trial = dict(cfg)
+        trial["host"] = host
+        attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
+        try:
+            sid, login_err = _synology_login(host, trial, timeout=attempt_to)
+            if login_err == "ss_login_failed":
+                return None, "ss_login_failed"
+            if not sid:
+                last_err = login_err
+                continue
+            ctx = _synology_ssl_ctx(host, trial)
+            path = None
+            for ver in (8, 9, 1):
+                info_url = (
+                    f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
+                    f"&version={ver}&method=GetInfo"
+                    f"&cameraIds={quote(str(camera_id))}"
+                    f"&_sid={quote(str(sid))}"
+                )
+                try:
+                    with urllib.request.urlopen(
+                        info_url, timeout=attempt_to, context=ctx
+                    ) as resp:
+                        payload = json.loads(
+                            resp.read().decode("utf-8", errors="replace")
+                        )
+                except Exception as e:
+                    last_err = str(e)[:120]
+                    continue
+                if not payload.get("success"):
+                    last_err = f"ss_getinfo_failed_v{ver}"
+                    continue
+                data = (
+                    payload.get("data") if isinstance(payload.get("data"), dict) else {}
+                )
+                cams = data.get("cameras") if isinstance(data, dict) else None
+                if not isinstance(cams, list) or not cams:
+                    # Some SS builds return a single camera object.
+                    cam = data if isinstance(data, dict) and data.get("id") else None
+                    cams = [cam] if cam else []
+                for cam in cams:
+                    if not isinstance(cam, dict):
+                        continue
+                    cand = (
+                        cam.get("snapshot_path")
+                        or cam.get("snapshotPath")
+                        or cam.get("snapshot_url")
+                        or ""
+                    )
+                    cand = str(cand).strip()
+                    if cand:
+                        path = cand
+                        break
+                if path:
+                    break
+            if not path:
+                last_err = "no_snapshot_path"
+                _ss_cache_invalidate(host, trial)
+                continue
+            if path.startswith("http://") or path.startswith("https://"):
+                abs_url = path
+            else:
+                if not path.startswith("/"):
+                    path = "/" + path
+                abs_url = f"{host.rstrip('/')}{path}"
+            # Strip any embedded sid — we only keep durable URLs.
+            if "_sid=" in abs_url.lower():
+                from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+                parts = urlsplit(abs_url)
+                q = [
+                    (k, v)
+                    for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                    if k.lower() != "_sid"
+                ]
+                abs_url = urlunsplit(
+                    (parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment)
+                )
+            # Probe without SID.
+            bare_cfg = dict(trial)
+            jpeg, detail = _http_jpeg(abs_url, bare_cfg, timeout=min(2.5, attempt_to))
+            if jpeg:
+                _ss_remember_host(cfg, host)
+                return abs_url, "ok_snapshot_url"
+            # Confirm SID-bound GetSnapshot still works — soft note only.
+            with_sid = abs_url
+            join = "&" if "?" in with_sid else "?"
+            with_sid = f"{with_sid}{join}_sid={quote(str(sid))}"
+            jpeg2, _ = _http_jpeg(with_sid, bare_cfg, timeout=min(2.5, attempt_to))
+            if jpeg2:
+                _ss_remember_host(cfg, host)
+                return None, "sid_bound_only"
+            last_err = detail or "snapshot_url_probe_failed"
+            _ss_cache_invalidate(host, trial)
+        except Exception as e:
+            last_err = str(e)[:160]
+            continue
+    return None, last_err
+
+
 def _synology_get_snapshot_once(
     host: str, sid: str, cfg: Dict[str, Any], camera_id: Any, *, timeout: float
 ) -> Tuple[Optional[bytes], str]:

@@ -1012,6 +1012,7 @@ def main() -> int:
                         user_id=evt.get("user_id"),
                         source=evt.get("source") or "CAP Edge",
                         kind="grant",
+                        user_hint=(evt.get("user_hint") or evt.get("name") or "")[:128],
                     )
                 except Exception:
                     pass

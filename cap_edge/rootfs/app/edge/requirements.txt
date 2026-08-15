@@ -3,3 +3,5 @@
 werkzeug>=3.0.0,<4
 # HA entity registry (platform / integration) for Configure Door pickers.
 websocket-client>=1.6.0,<2
+# Fraud Assist grant-still burn-in (optional at runtime; soft-fail without it).
+Pillow>=10.0.0,<11
