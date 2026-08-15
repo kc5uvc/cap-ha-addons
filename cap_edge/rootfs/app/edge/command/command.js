@@ -2040,17 +2040,30 @@
   }
 
   async function loadAuthImage(img, url) {
-    if (!img || !url || !token()) return;
+    if (!img || !url || !token()) return false;
+    const wrap = img.closest(".tile-cam");
     try {
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token()}`, Accept: "image/*" },
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (wrap) wrap.classList.remove("has-image");
+        return false;
+      }
       const blob = await res.blob();
+      if (!blob || blob.size < 32 || !(blob.type || "").startsWith("image/")) {
+        if (wrap) wrap.classList.remove("has-image");
+        return false;
+      }
       if (img._blobUrl) URL.revokeObjectURL(img._blobUrl);
       img._blobUrl = URL.createObjectURL(blob);
       img.src = img._blobUrl;
-    } catch (e) { /* ignore */ }
+      if (wrap) wrap.classList.add("has-image");
+      return true;
+    } catch (e) {
+      if (wrap) wrap.classList.remove("has-image");
+      return false;
+    }
   }
 
   async function openCameraPreview(door, opts) {
