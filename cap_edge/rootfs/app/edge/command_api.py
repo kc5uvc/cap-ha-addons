@@ -1700,9 +1700,67 @@ class CommandApi:
         return None, 404, "application/json"
 
     def camera_stream_generator(self, door_id: str):
-        from edge.camera import mjpeg_single_frame_loop
+        """
+        Multipart MJPEG for Command / CAP live view.
+        Prefer stored RTSP via ffmpeg; else refreshing stills / single still loop.
+        """
+        from edge.camera import (
+            camera_config_from_door_row,
+            grab_snapshot,
+            mjpeg_from_rtsp,
+            mjpeg_refreshing_stills,
+            mjpeg_single_frame_loop,
+        )
 
-        jpeg, status, _ = self.get_camera_snapshot_bytes(door_id)
-        if status != 200 or not jpeg:
+        try:
+            row = self.replica.execute(
+                """
+                SELECT door_id, camera_provider, camera_config_json
+                FROM doors WHERE door_id = ?
+                """,
+                (door_id,),
+            ).fetchone()
+        except Exception:
             return None
-        return mjpeg_single_frame_loop(jpeg, interval_s=1.0)
+        if not row:
+            return None
+        provider, cfg = camera_config_from_door_row(row)
+        if not provider:
+            return None
+
+        rtsp = (cfg.get("rtsp_url") or "").strip()
+        if rtsp:
+            gen = mjpeg_from_rtsp(rtsp, fps=5.0)
+            # Peek first frame; if ffmpeg fails immediately, fall back.
+            try:
+                first = next(gen)
+            except StopIteration:
+                first = None
+            if first:
+
+                def _rtsp_chain():
+                    yield first
+                    yield from gen
+
+                return _rtsp_chain()
+
+        def _grab():
+            return grab_snapshot(
+                provider, cfg, data_dir=self.data_dir, timeout=6.0
+            )
+
+        jpeg, _detail = _grab()
+        if jpeg:
+            # Soft live: refresh stills when possible (SS GetSnapshot etc.).
+            return mjpeg_refreshing_stills(_grab, interval_s=1.0)
+        # Last resort: cached local still
+        path = self._local_snapshot_path(door_id)
+        if path.is_file():
+            try:
+                cached = path.read_bytes()
+                if cached:
+                    return mjpeg_single_frame_loop(cached, interval_s=1.0)
+            except Exception:
+                pass
+        return None
+

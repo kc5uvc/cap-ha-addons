@@ -2087,7 +2087,12 @@
     els.liveModal.classList.remove("hidden");
     if (live) {
       const streamUrl = `/api/doors/${encodeURIComponent(door.door_id)}/camera/stream`;
-      await loadAuthImage(els.liveImg, streamUrl);
+      // MJPEG must stream into <img>; fetch().blob() never finishes on multipart.
+      if (els.liveImg) {
+        const t = token();
+        const join = streamUrl.includes("?") ? "&" : "?";
+        els.liveImg.src = `${streamUrl}${join}access_token=${encodeURIComponent(t)}&t=${Date.now()}`;
+      }
       return;
     }
     const snap =

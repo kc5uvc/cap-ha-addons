@@ -674,3 +674,126 @@ def mjpeg_single_frame_loop(jpeg: bytes, *, interval_s: float = 1.0):
             + b"\r\n"
         )
         time.sleep(max(0.3, float(interval_s)))
+
+
+
+def _multipart_jpeg_frame(jpeg: bytes, *, boundary: bytes = b"frame") -> bytes:
+    return (
+        b"--" + boundary + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
+        + str(len(jpeg)).encode("ascii")
+        + b"\r\n\r\n"
+        + jpeg
+        + b"\r\n"
+    )
+
+
+def iter_jpeg_frames_from_buffer(buf: bytes):
+    """Extract complete JPEGs from a growing buffer. Returns (frames, remaining)."""
+    frames = []
+    data = buf
+    while True:
+        start = data.find(b"\xff\xd8")
+        if start < 0:
+            return frames, b""
+        if start > 0:
+            data = data[start:]
+        end = data.find(b"\xff\xd9", 2)
+        if end < 0:
+            return frames, data
+        frames.append(data[: end + 2])
+        data = data[end + 2 :]
+
+
+def mjpeg_from_ffmpeg_cmd(cmd: list, *, max_frames: Optional[int] = None):
+    """
+    Run ffmpeg writing MJPEG to stdout; yield multipart MJPEG frames.
+    Caller must ensure cmd ends with pipe:1 (or equivalent).
+    """
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return
+    except Exception:
+        return
+    boundary = b"frame"
+    buf = b""
+    frames = 0
+    try:
+        assert proc.stdout is not None
+        while True:
+            chunk = proc.stdout.read(8192)
+            if not chunk:
+                break
+            buf += chunk
+            found, buf = iter_jpeg_frames_from_buffer(buf)
+            for jpeg in found:
+                if len(jpeg) < 32:
+                    continue
+                yield _multipart_jpeg_frame(jpeg, boundary=boundary)
+                frames += 1
+                if max_frames is not None and frames >= max_frames:
+                    return
+            if len(buf) > 2 * 1024 * 1024:
+                buf = b""
+    finally:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+
+
+def mjpeg_from_rtsp(rtsp_url: Optional[str], *, fps: float = 5.0, qscale: int = 5):
+    """
+    Live RTSP → multipart MJPEG via ffmpeg (Edge LAN).
+    Never log the URL (may contain credentials).
+    """
+    rtsp_url = (rtsp_url or "").strip()
+    if not rtsp_url:
+        return
+    fps = max(1.0, min(15.0, float(fps)))
+    qscale = max(2, min(12, int(qscale)))
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        rtsp_url,
+        "-an",
+        "-vf",
+        f"fps={fps}",
+        "-q:v",
+        str(qscale),
+        "-f",
+        "mjpeg",
+        "pipe:1",
+    ]
+    yield from mjpeg_from_ffmpeg_cmd(cmd)
+
+
+def mjpeg_refreshing_stills(grab_fn, *, interval_s: float = 1.0):
+    """
+    Soft live: repeatedly call grab_fn() -> (jpeg_bytes|None, detail) and
+    emit multipart frames. Used when no RTSP path is available.
+    """
+    boundary = b"frame"
+    last = None
+    while True:
+        try:
+            jpeg, _detail = grab_fn()
+        except Exception:
+            jpeg = None
+        if jpeg and len(jpeg) >= 32:
+            last = jpeg
+        if last:
+            yield _multipart_jpeg_frame(last, boundary=boundary)
+        time.sleep(max(0.4, float(interval_s)))

@@ -126,6 +126,19 @@ def start_server(
 
         def _resolve_auth(self) -> Optional[Dict[str, Any]]:
             header = self.headers.get("Authorization")
+            # <img src> cannot send Authorization — allow ?access_token= for streams.
+            if not header:
+                try:
+                    qs = urlparse(self.path).query
+                    from urllib.parse import parse_qs
+
+                    params = parse_qs(qs)
+                    tok = (params.get("access_token") or params.get("token") or [""])[0]
+                    tok = (tok or "").strip()
+                    if tok:
+                        header = f"Bearer {tok}"
+                except Exception:
+                    pass
             if resolve_auth_fn is not None:
                 return resolve_auth_fn(header)
             if require_token_fn is None:
