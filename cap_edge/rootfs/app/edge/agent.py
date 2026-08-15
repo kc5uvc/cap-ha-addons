@@ -292,6 +292,14 @@ def resolve_data_dir() -> Path:
     return HERE / "data"
 
 
+from edge.wipe import (  # noqa: E402
+    WIPE_ACK_FLAG,
+    apply_edge_local_wipe,
+    consume_wipe_ack_flag,
+    edge_wipe_ack_path,
+)
+
+
 def resolve_hardware_id(explicit: Optional[str], data_dir: Optional[Path] = None) -> str:
     if explicit:
         return explicit.strip()[:128]
@@ -1359,6 +1367,8 @@ def main() -> int:
         applied = state.get("applied_replica_revision")
         if applied is not None:
             body["applied_replica_revision"] = applied
+        if edge_wipe_ack_path(state.data_dir).is_file():
+            body["wipe_status"] = "applied"
 
         try:
             resp = http_json(
@@ -1381,6 +1391,9 @@ def main() -> int:
                 return 1
             continue
 
+        if body.get("wipe_status") == "applied":
+            consume_wipe_ack_flag(state.data_dir)
+
         status = resp.get("status") or "unknown"
         poll = int(resp.get("poll_seconds") or 30)
         print(
@@ -1390,6 +1403,27 @@ def main() -> int:
         state.set("phone_home_status", status)
         if resp.get("edge_device_id") is not None:
             state.set("edge_device_id", resp.get("edge_device_id"))
+
+        if resp.get("wipe"):
+            reason = (resp.get("wipe_reason") or "blank").strip() or "blank"
+            print(f"[wipe] cloud Blank requested reason={reason!r}")
+            try:
+                # Close sqlite handles before deleting files.
+                try:
+                    state.conn.close()
+                except Exception:
+                    pass
+                try:
+                    state.runtime.conn.close()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            apply_edge_local_wipe(state.data_dir, reason=reason)
+            print("[wipe] restarting agent process for clean state")
+            if args.once:
+                return 0
+            os.execv(sys.executable, [sys.executable] + sys.argv)
 
         if resp.get("edge_token"):
             state.set("edge_token", resp["edge_token"])
