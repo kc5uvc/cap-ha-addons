@@ -2,16 +2,26 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
+
+# Process-local Synology session cache — login/logout every still is the usual
+# multi-second tax on GetSnapshot. Prefer hot SID reuse on the LAN.
+_SS_LOCK = threading.Lock()
+_SS_SID_CACHE: Dict[str, Dict[str, Any]] = {}
+_SS_HOST_PREF: Dict[str, str] = {}
+_SS_AUTH_VER: Dict[str, int] = {}
+_SS_SID_TTL_S = 280.0  # SS sessions often last ~5–10 min; refresh early
 
 
 def camera_config_from_door_row(row) -> Tuple[Optional[str], Dict[str, Any]]:
@@ -175,25 +185,112 @@ def _synology_normalize_host(cfg: Dict[str, Any]) -> Tuple[str, str]:
     return host, "ok"
 
 
+def _is_loopback_host(host: str) -> bool:
+    h = (host or "").lower()
+    return "127.0.0.1" in h or "localhost" in h
+
+
+def _ss_password_fp(password: Any) -> str:
+    return hashlib.sha256(str(password or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _ss_cfg_identity(cfg: Dict[str, Any]) -> str:
+    return "|".join(
+        [
+            (cfg.get("username") or "").strip(),
+            (cfg.get("host") or "").strip().rstrip("/"),
+            str(cfg.get("camera_id") or ""),
+        ]
+    )
+
+
+def _ss_sid_key(host: str, cfg: Dict[str, Any]) -> str:
+    return "|".join(
+        [
+            (host or "").strip().rstrip("/"),
+            (cfg.get("username") or "").strip(),
+            _ss_password_fp(cfg.get("password")),
+        ]
+    )
+
+
+def clear_synology_session_cache() -> None:
+    """Test helper — drop SID / preferred-host memory."""
+    with _SS_LOCK:
+        _SS_SID_CACHE.clear()
+        _SS_HOST_PREF.clear()
+        _SS_AUTH_VER.clear()
+
+
+def _ss_cache_get_sid(host: str, cfg: Dict[str, Any]) -> Optional[str]:
+    key = _ss_sid_key(host, cfg)
+    now = time.time()
+    with _SS_LOCK:
+        row = _SS_SID_CACHE.get(key)
+        if not row:
+            return None
+        if float(row.get("expires") or 0) <= now:
+            _SS_SID_CACHE.pop(key, None)
+            return None
+        sid = row.get("sid")
+        return str(sid) if sid else None
+
+
+def _ss_cache_put_sid(host: str, cfg: Dict[str, Any], sid: str, *, auth_ver: int) -> None:
+    key = _ss_sid_key(host, cfg)
+    with _SS_LOCK:
+        _SS_SID_CACHE[key] = {
+            "sid": str(sid),
+            "expires": time.time() + _SS_SID_TTL_S,
+            "auth_ver": int(auth_ver),
+        }
+        _SS_AUTH_VER[key] = int(auth_ver)
+
+
+def _ss_cache_invalidate(host: str, cfg: Dict[str, Any]) -> None:
+    key = _ss_sid_key(host, cfg)
+    with _SS_LOCK:
+        _SS_SID_CACHE.pop(key, None)
+
+
+def _ss_remember_host(cfg: Dict[str, Any], host: str) -> None:
+    ident = _ss_cfg_identity(cfg)
+    if not ident or not host:
+        return
+    with _SS_LOCK:
+        _SS_HOST_PREF[ident] = host
+
+
+def _ss_preferred_host(cfg: Dict[str, Any]) -> Optional[str]:
+    ident = _ss_cfg_identity(cfg)
+    with _SS_LOCK:
+        return _SS_HOST_PREF.get(ident)
+
+
 def _synology_login(
-    host: str, cfg: Dict[str, Any], *, timeout: float
+    host: str, cfg: Dict[str, Any], *, timeout: float, use_cache: bool = True
 ) -> Tuple[Optional[str], str]:
-    """Returns (sid, detail). Tries Auth API v6 then v3."""
+    """Returns (sid, detail). Reuses cached SID when possible; Auth v6 then v3."""
     user = (cfg.get("username") or "").strip()
     password = cfg.get("password") or ""
     if not user:
         return None, "missing_ss_username"
-    # Prefer unverified TLS when asked, and always for loopback HTTPS.
-    use_insecure = (
-        cfg.get("verify_tls") is False
-        or "127.0.0.1" in host
-        or "localhost" in host.lower()
-    )
-    ctx = None
-    if host.startswith("https://") and use_insecure:
-        ctx = ssl._create_unverified_context()
+    if use_cache:
+        cached = _ss_cache_get_sid(host, cfg)
+        if cached:
+            return cached, "ok_cached"
+    ctx = _synology_ssl_ctx(host, cfg)
     last_err = "ss_login_failed"
+    sid_key = _ss_sid_key(host, cfg)
+    with _SS_LOCK:
+        preferred_ver = _SS_AUTH_VER.get(sid_key)
+    versions: List[int] = []
+    if preferred_ver in (6, 3):
+        versions.append(int(preferred_ver))
     for ver in (6, 3):
+        if ver not in versions:
+            versions.append(ver)
+    for ver in versions:
         login_url = (
             f"{host}/webapi/auth.cgi?api=SYNO.API.Auth&version={ver}&method=login"
             f"&account={quote(user)}&passwd={quote(str(password))}"
@@ -214,25 +311,21 @@ def _synology_login(
         if not sid:
             last_err = "ss_no_sid"
             continue
+        if use_cache:
+            _ss_cache_put_sid(host, cfg, str(sid), auth_ver=ver)
         return str(sid), "ok"
     return None, last_err
 
 
 def _synology_logout(host: str, sid: str, cfg: Dict[str, Any]) -> None:
+    """Best-effort logout. Still path skips this when SID is cached."""
     try:
-        use_insecure = (
-            cfg.get("verify_tls") is False
-            or "127.0.0.1" in host
-            or "localhost" in host.lower()
-        )
-        ctx = None
-        if host.startswith("https://") and use_insecure:
-            ctx = ssl._create_unverified_context()
+        ctx = _synology_ssl_ctx(host, cfg)
         logout = (
             f"{host}/webapi/auth.cgi?api=SYNO.API.Auth&version=1&method=logout"
             f"&session=SurveillanceStation&_sid={quote(str(sid))}"
         )
-        urllib.request.urlopen(logout, timeout=3, context=ctx).read()
+        urllib.request.urlopen(logout, timeout=1.5, context=ctx).read()
     except Exception:
         pass
 
@@ -242,6 +335,7 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     Hosts to try. Keep this short — long candidate lists made List cameras ~20s.
     When try_loopback (CAP on NAS), prefer 127.0.0.1 first so we don't wait on
     DNS/WAN hostnames that hang before the local SS port is tried.
+    Remembered winning host (if any) is tried first.
     """
     raw = (cfg.get("host") or "").strip().rstrip("/")
     out: List[str] = []
@@ -255,31 +349,42 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
         if h not in out:
             out.append(h)
 
+    # HTTPS DSM first on loopback — http:5000 often accepts then stalls on SS APIs.
     if cfg.get("try_loopback"):
-        add("http://127.0.0.1:5000")
         add("https://127.0.0.1:5001")
+        add("http://127.0.0.1:5000")
     add(raw)
     if raw.startswith("http://") and ":5000" in raw:
         add(raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1))
     elif raw.startswith("http://") and ":5001" in raw:
         # User typed http on 5001 — also try https on 5001
         add(raw.replace("http://", "https://", 1))
+
+    pref = _ss_preferred_host(cfg)
+    if pref and pref in out:
+        out = [pref] + [h for h in out if h != pref]
+    elif pref:
+        out = [pref] + out
     return out
 
 
-def _synology_attempt_timeout(cfg: Dict[str, Any], timeout: float) -> float:
-    """Per-host timeout: fail fast across candidates instead of stacking 8s waits."""
+def _synology_attempt_timeout(
+    cfg: Dict[str, Any], timeout: float, *, host: Optional[str] = None
+) -> float:
+    """Per-host timeout: fail fast on loopback / multi-candidate chains."""
+    if host and _is_loopback_host(host):
+        # Connection refused is fast; hung accept needs a hard ceiling.
+        return max(0.45, min(float(timeout), 0.85))
     n = max(1, len(_synology_host_candidates(cfg)))
     if n <= 1:
         return max(1.5, float(timeout))
-    return max(1.5, min(float(timeout), 2.5))
+    return max(1.2, min(float(timeout), 2.0))
 
 
 def _synology_ssl_ctx(host: str, cfg: Dict[str, Any]):
     use_insecure = (
         cfg.get("verify_tls") is False
-        or "127.0.0.1" in host
-        or "localhost" in host.lower()
+        or _is_loopback_host(host)
     )
     if host.startswith("https://") and use_insecure:
         return ssl._create_unverified_context()
@@ -357,7 +462,7 @@ def list_synology_cameras(
     for host in _synology_host_candidates(cfg):
         trial = dict(cfg)
         trial["host"] = host
-        attempt_to = _synology_attempt_timeout(cfg, timeout)
+        attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
         try:
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
             if login_err == "ss_login_failed":
@@ -416,9 +521,11 @@ def list_synology_cameras(
                 )
                 for c in cameras:
                     c["has_liveview"] = str(c["camera_id"]) in paths
-            _synology_logout(host, sid, trial)
             if list_ok:
+                _ss_remember_host(cfg, host)
                 return cameras, "ok"
+            # Stale SID → drop and try next host / fresh login
+            _ss_cache_invalidate(host, trial)
         except Exception as e:
             last_err = str(e)[:160]
             continue
@@ -445,7 +552,7 @@ def resolve_synology_liveview(
     for host in _synology_host_candidates(cfg):
         trial = dict(cfg)
         trial["host"] = host
-        attempt_to = _synology_attempt_timeout(cfg, timeout)
+        attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
         try:
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
             if login_err == "ss_login_failed":
@@ -456,14 +563,31 @@ def resolve_synology_liveview(
             paths = _synology_fetch_liveview_map(
                 host, sid, trial, list(ids), timeout=attempt_to
             )
-            _synology_logout(host, sid, trial)
             if paths:
+                _ss_remember_host(cfg, host)
                 return paths, "ok"
             last_err = "ss_liveview_empty"
+            _ss_cache_invalidate(host, trial)
         except Exception as e:
             last_err = str(e)[:160]
             continue
     return {}, last_err
+
+
+def _synology_get_snapshot_once(
+    host: str, sid: str, cfg: Dict[str, Any], camera_id: Any, *, timeout: float
+) -> Tuple[Optional[bytes], str]:
+    ctx = _synology_ssl_ctx(host, cfg)
+    snap_url = (
+        f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
+        f"&version=1&method=GetSnapshot&cameraId={quote(str(camera_id))}"
+        f"&preview=true&_sid={quote(str(sid))}"
+    )
+    with urllib.request.urlopen(snap_url, timeout=timeout, context=ctx) as resp:
+        data = resp.read()
+    if not data or data[:1] == b"{":
+        return None, "ss_snapshot_failed"
+    return data, "ok"
 
 
 def _synology_snapshot(
@@ -476,27 +600,34 @@ def _synology_snapshot(
     for host in _synology_host_candidates(cfg):
         trial = dict(cfg)
         trial["host"] = host
-        attempt_to = _synology_attempt_timeout(cfg, timeout)
+        attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
         try:
-            sid, login_err = _synology_login(host, trial, timeout=attempt_to)
-            if not sid:
-                last_err = login_err
+            # Two attempts max: cached SID, then fresh login after invalidate.
+            for attempt in (1, 2):
+                sid, login_err = _synology_login(
+                    host, trial, timeout=attempt_to, use_cache=(attempt == 1)
+                )
+                if not sid:
+                    last_err = login_err
+                    break
+                try:
+                    data, detail = _synology_get_snapshot_once(
+                        host, sid, trial, camera_id, timeout=attempt_to
+                    )
+                except Exception as e:
+                    last_err = str(e)[:160]
+                    _ss_cache_invalidate(host, trial)
+                    continue
+                if data:
+                    _ss_remember_host(cfg, host)
+                    # Keep SID hot — no logout on the still path.
+                    return data, detail
+                last_err = detail
+                _ss_cache_invalidate(host, trial)
+            if last_err == "ss_login_failed":
+                # Bad credentials — don't burn other hosts with the same account.
+                # Still try next host (loopback vs LAN may differ).
                 continue
-            ctx = _synology_ssl_ctx(host, trial)
-            snap_url = (
-                f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
-                f"&version=1&method=GetSnapshot&cameraId={quote(str(camera_id))}"
-                f"&preview=true&_sid={quote(str(sid))}"
-            )
-            with urllib.request.urlopen(
-                snap_url, timeout=attempt_to, context=ctx
-            ) as resp:
-                data = resp.read()
-            _synology_logout(host, sid, trial)
-            if not data or data[:1] == b"{":
-                last_err = "ss_snapshot_failed"
-                continue
-            return data, "ok"
         except Exception as e:
             last_err = str(e)[:160]
             continue

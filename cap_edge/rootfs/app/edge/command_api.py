@@ -1635,12 +1635,20 @@ class CommandApi:
             },
         )
         if upload:
-            try:
-                self._upload_snapshot_to_cloud(
-                    door_id, jpeg, user_id=user_id, source=source, kind=kind
-                )
-            except Exception as e:
-                print(f"[camera] upload failed door={door_id}: {e}", file=sys.stderr)
+            def _bg_upload():
+                try:
+                    self._upload_snapshot_to_cloud(
+                        door_id, jpeg, user_id=user_id, source=source, kind=kind
+                    )
+                except Exception as e:
+                    print(
+                        f"[camera] upload failed door={door_id}: {e}",
+                        file=sys.stderr,
+                    )
+
+            threading.Thread(
+                target=_bg_upload, daemon=True, name=f"cam-up-{door_id}"
+            ).start()
         return {
             "ok": True,
             "door_id": door_id,
