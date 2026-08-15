@@ -86,6 +86,8 @@
     liveClose: document.getElementById("liveClose"),
     liveGoLive: document.getElementById("liveGoLive"),
     liveImg: document.getElementById("liveImg"),
+    liveOverlayTitle: document.getElementById("liveOverlayTitle"),
+    liveOverlayTime: document.getElementById("liveOverlayTime"),
   };
 
   try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch (e) {}
@@ -2066,6 +2068,31 @@
     }
   }
 
+  let liveOverlayTimer = null;
+  function stopLiveOverlayClock() {
+    if (liveOverlayTimer) {
+      clearInterval(liveOverlayTimer);
+      liveOverlayTimer = null;
+    }
+  }
+  function startLiveOverlayClock(doorLabel) {
+    stopLiveOverlayClock();
+    if (els.liveOverlayTitle) {
+      els.liveOverlayTitle.textContent = doorLabel || "Camera";
+    }
+    const tick = () => {
+      if (els.liveOverlayTime) {
+        els.liveOverlayTime.textContent = new Date().toLocaleString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+      }
+    };
+    tick();
+    liveOverlayTimer = setInterval(tick, 1000);
+  }
+
   async function openCameraPreview(door, opts) {
     if (!door || !els.liveModal) return;
     const live = !!(opts && opts.live);
@@ -2084,6 +2111,7 @@
         els.liveImg._blobUrl = null;
       }
     }
+    startLiveOverlayClock(door.name || door.door_id);
     els.liveModal.classList.remove("hidden");
     if (live) {
       const streamUrl = `/api/doors/${encodeURIComponent(door.door_id)}/camera/stream`;
@@ -2778,6 +2806,7 @@
   if (els.liveClose) {
     els.liveClose.addEventListener("click", () => {
       if (els.liveModal) els.liveModal.classList.add("hidden");
+      stopLiveOverlayClock();
       state.liveDoorId = null;
     });
   }
@@ -2791,6 +2820,7 @@
     els.liveModal.addEventListener("click", (e) => {
       if (e.target === els.liveModal) {
         els.liveModal.classList.add("hidden");
+        stopLiveOverlayClock();
         state.liveDoorId = null;
       }
     });

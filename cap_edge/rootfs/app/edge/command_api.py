@@ -1,6 +1,7 @@
 """LAN Command-floor handlers: doors, layout, recent events, SSE hub."""
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -1702,7 +1703,8 @@ class CommandApi:
     def camera_stream_generator(self, door_id: str):
         """
         Multipart MJPEG for Command / CAP live view.
-        Prefer stored RTSP via ffmpeg; else refreshing stills / single still loop.
+        Prefer stored RTSP via ffmpeg; on Synology auth/path failure re-resolve
+        GetLiveViewPath once; else refreshing stills / single cached loop.
         """
         from edge.camera import (
             camera_config_from_door_row,
@@ -1710,6 +1712,7 @@ class CommandApi:
             mjpeg_from_rtsp,
             mjpeg_refreshing_stills,
             mjpeg_single_frame_loop,
+            refresh_synology_rtsp,
         )
 
         try:
@@ -1727,22 +1730,63 @@ class CommandApi:
         provider, cfg = camera_config_from_door_row(row)
         if not provider:
             return None
+        cfg = dict(cfg)
 
-        rtsp = (cfg.get("rtsp_url") or "").strip()
-        if rtsp:
-            gen = mjpeg_from_rtsp(rtsp, fps=5.0)
-            # Peek first frame; if ffmpeg fails immediately, fall back.
+        def _try_rtsp(rtsp_url: str):
+            gen = mjpeg_from_rtsp(rtsp_url, fps=5.0)
             try:
                 first = next(gen)
             except StopIteration:
                 first = None
-            if first:
+            if not first:
+                return None
 
-                def _rtsp_chain():
-                    yield first
-                    yield from gen
+            def _rtsp_chain():
+                yield first
+                yield from gen
 
-                return _rtsp_chain()
+            return _rtsp_chain()
+
+        rtsp = (cfg.get("rtsp_url") or "").strip()
+        if rtsp:
+            chain = _try_rtsp(rtsp)
+            if chain:
+                return chain
+            # Synology live paths expire (rtspPathTimeout) — refresh once locally.
+            if provider == "synology_ss":
+                try:
+                    trial = dict(cfg)
+                    trial["try_loopback"] = True
+                    new_rtsp, detail = refresh_synology_rtsp(trial, timeout=3.5)
+                    if new_rtsp and new_rtsp != rtsp:
+                        cfg["rtsp_url"] = new_rtsp
+                        try:
+                            self.replica.execute(
+                                """
+                                UPDATE doors
+                                SET camera_config_json = ?
+                                WHERE door_id = ?
+                                """,
+                                (json.dumps(cfg), door_id),
+                            )
+                            self.replica.commit()
+                            print(
+                                f"[camera] refreshed rtsp door={door_id} detail={detail}",
+                                file=sys.stderr,
+                            )
+                        except Exception as e:
+                            print(
+                                f"[camera] rtsp persist failed door={door_id}: {e}",
+                                file=sys.stderr,
+                            )
+                        chain = _try_rtsp(new_rtsp)
+                        if chain:
+                            return chain
+                except Exception as e:
+                    print(
+                        f"[camera] rtsp refresh failed door={door_id}: {e}",
+                        file=sys.stderr,
+                    )
 
         def _grab():
             return grab_snapshot(
@@ -1751,14 +1795,14 @@ class CommandApi:
 
         jpeg, _detail = _grab()
         if jpeg:
-            # Soft live: refresh stills when possible (SS GetSnapshot etc.).
+            # Soft live: refresh stills when possible (SS GetSnapshot / HTTP / HA).
             return mjpeg_refreshing_stills(_grab, interval_s=1.0)
         # Last resort: cached local still
         path = self._local_snapshot_path(door_id)
         if path.is_file():
             try:
                 cached = path.read_bytes()
-                if cached:
+                if cached and cached[:2] == b"\xff\xd8":
                     return mjpeg_single_frame_loop(cached, interval_s=1.0)
             except Exception:
                 pass

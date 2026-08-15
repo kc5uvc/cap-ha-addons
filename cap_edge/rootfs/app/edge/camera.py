@@ -22,6 +22,8 @@ _SS_SID_CACHE: Dict[str, Dict[str, Any]] = {}
 _SS_HOST_PREF: Dict[str, str] = {}
 _SS_AUTH_VER: Dict[str, int] = {}
 _SS_SID_TTL_S = 280.0  # SS sessions often last ~5–10 min; refresh early
+# Cap concurrent ffmpeg still/live jobs (Doors thumbs + Live can stampede).
+_FFMPEG_SEM = threading.Semaphore(2)
 
 
 def camera_config_from_door_row(row) -> Tuple[Optional[str], Dict[str, Any]]:
@@ -63,6 +65,13 @@ def camera_config_from_door_row(row) -> Tuple[Optional[str], Dict[str, Any]]:
     return provider, cfg
 
 
+def looks_like_jpeg(data: Optional[bytes]) -> bool:
+    """True when buffer starts with SOI and is large enough to be a real frame."""
+    if not data or len(data) < 32:
+        return False
+    return data[:2] == b"\xff\xd8"
+
+
 def grab_snapshot(
     provider: Optional[str],
     cfg: Dict[str, Any],
@@ -72,37 +81,113 @@ def grab_snapshot(
 ) -> Tuple[Optional[bytes], str]:
     """
     Returns (jpeg_bytes, detail). Fail soft — never raise to unlock path.
+
+    Canonical still order (provider-agnostic when URLs exist):
+      1) provider-native still (SS GetSnapshot / HA proxy / http_snapshot URL)
+      2) stored snapshot_url (any provider that persisted one)
+      3) one-frame RTSP from stored rtsp_url (soft fallback only)
     """
     provider = (provider or "").strip().lower()
     if not provider:
         return None, "no_camera"
+    t0 = time.perf_counter()
+
+    def _done(jpeg: Optional[bytes], detail: str) -> Tuple[Optional[bytes], str]:
+        ms = int((time.perf_counter() - t0) * 1000)
+        if jpeg and not looks_like_jpeg(jpeg):
+            return None, f"not_jpeg;ms={ms}"
+        if jpeg:
+            # Keep detail short for UI; ms helps Edge/CAP logs and headers.
+            base = detail if detail and detail != "ok" else "ok"
+            return jpeg, f"{base};ms={ms}"
+        return None, f"{detail};ms={ms}" if detail else f"failed;ms={ms}"
+
     try:
+        # 1) Provider-native still
         if provider == "http_snapshot":
-            return _http_jpeg(cfg.get("snapshot_url"), cfg, timeout=timeout)
-        if provider == "rtsp":
-            return _rtsp_jpeg(cfg.get("rtsp_url"), timeout=timeout)
-        if provider == "synology_ss":
+            jpeg, detail = _http_jpeg(cfg.get("snapshot_url"), cfg, timeout=timeout)
+            if jpeg:
+                return _done(jpeg, detail)
+            return _done(None, detail)
+        elif provider == "rtsp":
+            jpeg, detail = _rtsp_jpeg(cfg.get("rtsp_url"), timeout=timeout)
+            if jpeg:
+                return _done(jpeg, detail)
+            return _done(None, detail)
+        elif provider == "synology_ss":
             jpeg, detail = _synology_snapshot(cfg, timeout=timeout)
             if jpeg:
-                return jpeg, detail
-            # Prefer GetSnapshot; RTSP fallback only on soft SS failures (not after
-            # a long multi-host timeout chain — ffmpeg would stack more delay).
+                return _done(jpeg, detail)
+            # Soft SS failure → try snapshot_url then RTSP (don't stack after host timeouts).
             soft = detail in (
                 "ss_snapshot_failed",
                 "ss_login_failed",
                 "ss_no_sid",
             )
-            rtsp = (cfg.get("rtsp_url") or "").strip()
-            if soft and rtsp:
-                jpeg2, d2 = _rtsp_jpeg(rtsp, timeout=min(float(timeout), 4.0))
+            if not soft:
+                # Still allow snapshot_url / rtsp if present — GetSnapshot may be blocked
+                # while RTSP path works (or vice versa).
+                soft = bool(
+                    (cfg.get("snapshot_url") or "").strip()
+                    or (cfg.get("rtsp_url") or "").strip()
+                )
+            if soft:
+                snap_url = (cfg.get("snapshot_url") or "").strip()
+                if snap_url:
+                    jpeg2, d2 = _http_jpeg(snap_url, cfg, timeout=min(float(timeout), 4.0))
+                    if jpeg2:
+                        return _done(jpeg2, "ok_snapshot_url")
+                rtsp = (cfg.get("rtsp_url") or "").strip()
+                if rtsp:
+                    jpeg3, d3 = _rtsp_jpeg(rtsp, timeout=min(float(timeout), 4.0))
+                    if jpeg3:
+                        return _done(jpeg3, "ok_rtsp_fallback")
+            return _done(None, detail)
+        elif provider == "ha":
+            jpeg, detail = _ha_snapshot(cfg, data_dir=data_dir, timeout=timeout)
+            if jpeg:
+                return _done(jpeg, detail)
+            # HA miss → optional direct URLs if operator stored them
+            snap_url = (cfg.get("snapshot_url") or "").strip()
+            if snap_url:
+                jpeg2, d2 = _http_jpeg(snap_url, cfg, timeout=min(float(timeout), 4.0))
                 if jpeg2:
-                    return jpeg2, "ok_rtsp_fallback"
-            return None, detail
-        if provider == "ha":
-            return _ha_snapshot(cfg, data_dir=data_dir, timeout=timeout)
-        return None, f"unknown_provider:{provider}"
+                    return _done(jpeg2, "ok_snapshot_url")
+            rtsp = (cfg.get("rtsp_url") or "").strip()
+            if rtsp:
+                jpeg3, d3 = _rtsp_jpeg(rtsp, timeout=min(float(timeout), 4.0))
+                if jpeg3:
+                    return _done(jpeg3, "ok_rtsp_fallback")
+            return _done(None, detail)
+        else:
+            return _done(None, f"unknown_provider:{provider}")
     except Exception as e:
-        return None, str(e)[:200]
+        return _done(None, str(e)[:200])
+
+
+def refresh_synology_rtsp(
+    cfg: Dict[str, Any], *, timeout: float = 4.0
+) -> Tuple[Optional[str], str]:
+    """
+    Re-resolve NAS-mediated RTSP via GetLiveViewPath (rtspPathTimeout recovery).
+    Returns (rtsp_url_or_none, detail). Does not mutate cfg.
+    """
+    cam = cfg.get("camera_id")
+    if cam is None or str(cam).strip() == "":
+        return None, "missing_ss_camera"
+    paths, detail = resolve_synology_liveview(cfg, [cam], timeout=timeout)
+    if not paths:
+        return None, detail or "ss_liveview_empty"
+    rtsp = paths.get(str(cam)) or paths.get(cam) or ""
+    if not rtsp and str(cam).isdigit():
+        try:
+            rtsp = paths.get(int(cam)) or ""
+        except Exception:
+            rtsp = ""
+    rtsp = (rtsp or "").strip()
+    if not rtsp:
+        return None, "ss_liveview_empty"
+    return rtsp, "ok"
 
 
 def _http_jpeg(
@@ -127,6 +212,8 @@ def _http_jpeg(
         data = resp.read()
     if not data:
         return None, "empty"
+    if not looks_like_jpeg(data):
+        return None, "not_jpeg"
     return data, "ok"
 
 
@@ -134,13 +221,18 @@ def _rtsp_jpeg(rtsp_url: Optional[str], *, timeout: float) -> Tuple[Optional[byt
     rtsp_url = (rtsp_url or "").strip()
     if not rtsp_url:
         return None, "missing_rtsp_url"
-    # Prefer ffmpeg if present; else fail soft.
+    acquired = _FFMPEG_SEM.acquire(timeout=max(1.0, float(timeout)))
+    if not acquired:
+        return None, "ffmpeg_busy"
     try:
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
             out = tmp.name
         cmd = [
             "ffmpeg",
             "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
             "-rtsp_transport",
             "tcp",
             "-i",
@@ -159,21 +251,28 @@ def _rtsp_jpeg(rtsp_url: Optional[str], *, timeout: float) -> Tuple[Optional[byt
         )
         path = Path(out)
         if proc.returncode != 0 or not path.is_file() or path.stat().st_size < 32:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace").lower()
             try:
                 path.unlink(missing_ok=True)
             except Exception:
                 pass
+            if "401" in err or "unauthorized" in err or "auth" in err:
+                return None, "ffmpeg_auth_failed"
             return None, "ffmpeg_failed"
         data = path.read_bytes()
         try:
             path.unlink(missing_ok=True)
         except Exception:
             pass
+        if not looks_like_jpeg(data):
+            return None, "not_jpeg"
         return data, "ok"
     except FileNotFoundError:
         return None, "ffmpeg_missing"
     except Exception as e:
         return None, str(e)[:120]
+    finally:
+        _FFMPEG_SEM.release()
 
 
 def _synology_normalize_host(cfg: Dict[str, Any]) -> Tuple[str, str]:
@@ -658,7 +757,10 @@ def _ha_snapshot(
     path = f"/api/camera_proxy/{entity}"
     raw, status, _ctype = client.request_bytes("GET", path)
     if 200 <= status < 300 and raw:
-        return bytes(raw), "ok"
+        data = bytes(raw)
+        if not looks_like_jpeg(data):
+            return None, "not_jpeg"
+        return data, "ok"
     return None, f"ha_proxy_{status}"
 
 

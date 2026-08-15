@@ -1145,6 +1145,7 @@ body.is-fullscreen .top {
   flex-shrink: 0;
 }
 .live-body {
+  position: relative;
   background: #0b0f14;
   border-radius: 10px;
   min-height: 240px;
@@ -1159,6 +1160,26 @@ body.is-fullscreen .top {
   width: auto;
   height: auto;
   object-fit: contain;
+}
+.cap-cam-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+  color: #f8fafc;
+  pointer-events: none;
+  font-size: 0.85rem;
+  border-radius: 0 0 10px 10px;
+}
+.cap-cam-overlay-title {
+  font-weight: 600;
+}
+.cap-cam-overlay-time {
+  opacity: 0.9;
+  font-variant-numeric: tabular-nums;
 }
 .recent-list {
   list-style: none;
