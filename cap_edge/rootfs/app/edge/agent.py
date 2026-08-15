@@ -186,49 +186,64 @@ def _supervisor_host_ipv4() -> Optional[str]:
     token = (os.environ.get("SUPERVISOR_TOKEN") or "").strip()
     if not token:
         return None
-    try:
-        req = urllib.request.Request(
-            "http://supervisor/network/info",
-            headers={"Authorization": f"Bearer {token}"},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception:
-        return None
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict):
-        data = payload if isinstance(payload, dict) else {}
-    ifaces = data.get("interfaces") if isinstance(data, dict) else None
-    if not isinstance(ifaces, list):
-        return None
 
-    def pick(iface: dict) -> Optional[str]:
-        ipv4 = iface.get("ipv4") if isinstance(iface, dict) else None
+    def pick_from_iface(iface: Any) -> Optional[str]:
+        if not isinstance(iface, dict):
+            return None
+        ipv4 = iface.get("ipv4")
         if not isinstance(ipv4, dict):
             return None
-        return _ipv4_host_from_cidr(
-            ipv4.get("ip_address")
-            if ipv4.get("ip_address") is not None
-            else ipv4.get("address")
-        )
+        # Newer Supervisor: address=[CIDR,…]; older: ip_address=str
+        for key in ("address", "ip_address", "addresses"):
+            got = _ipv4_host_from_cidr(ipv4.get(key))
+            if got:
+                return got
+        return None
 
-    # Prefer primary connected interface.
-    for iface in ifaces:
-        if not isinstance(iface, dict):
-            continue
-        if iface.get("primary") and iface.get("connected", True):
-            ip = pick(iface)
+    def pick_from_payload(payload: Any) -> Optional[str]:
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        if not isinstance(data, dict):
+            return None
+        # Single-interface endpoint
+        if "ipv4" in data and "interfaces" not in data:
+            return pick_from_iface(data)
+        ifaces = data.get("interfaces")
+        if not isinstance(ifaces, list):
+            return None
+        for iface in ifaces:
+            if isinstance(iface, dict) and iface.get("primary") and iface.get(
+                "connected", True
+            ):
+                ip = pick_from_iface(iface)
+                if ip:
+                    return ip
+        for iface in ifaces:
+            if not isinstance(iface, dict):
+                continue
+            if iface.get("enabled") is False or iface.get("connected") is False:
+                continue
+            ip = pick_from_iface(iface)
             if ip:
                 return ip
-    for iface in ifaces:
-        if not isinstance(iface, dict):
+        return None
+
+    headers = {"Authorization": f"Bearer {token}"}
+    for path in (
+        "http://supervisor/network/info",
+        "http://supervisor/network/interface/default/info",
+    ):
+        try:
+            req = urllib.request.Request(path, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ip = pick_from_payload(payload)
+            if ip:
+                return ip
+        except Exception as e:
+            print(f"[edge] supervisor {path} failed: {e}", file=sys.stderr)
             continue
-        if iface.get("connected", True) is False:
-            continue
-        ip = pick(iface)
-        if ip:
-            return ip
     return None
 
 
@@ -1209,6 +1224,12 @@ def main() -> int:
     print(f"  data_dir:     {state.data_dir}")
     print(f"  hardware_id:  {hardware_id}")
     print(f"  listen:       {args.host}:{args.port}")
+    _boot_base = reported_base_url(args.port, args.iface)
+    print(f"  reported LAN: {_boot_base or '(none — set reported_host in add-on options)'}")
+    print(
+        f"  supervisor:   "
+        f"{'token present' if (os.environ.get('SUPERVISOR_TOKEN') or '').strip() else 'no token'}"
+    )
     print(f"  Pairing:      http://{args.host}:{args.port}/support/pair")
     print(f"  Command UI:   http://{args.host}:{args.port}/command/")
     print(f"  HA bridge:    http://{args.host}:{args.port}/api/ha/status")
