@@ -1,6 +1,6 @@
 # CAP Edge — Home Assistant OS Supervisor add-on
 name: CAP Edge
-version: "0.7.78"
+version: "0.7.84"
 slug: cap_edge
 description: >
   CAP site Edge agent for Home Assistant OS. Phones home to CAP Cloud, serves
@@ -19,6 +19,8 @@ ingress_port: 8080
 ingress_entry: /support/pair
 panel_icon: mdi:shield-key
 panel_title: CAP Edge
+hassio_api: true
+hassio_role: default
 ports:
   8080/tcp: 8080
 ports_description:
@@ -26,7 +28,9 @@ ports_description:
 options:
   api_base: https://api.cloudaccesspro.net
   insecure: false
+  reported_host: ""
 schema:
   api_base: str
   insecure: bool
+  reported_host: str
 watchdog: http://[HOST]:[PORT:8080]/health

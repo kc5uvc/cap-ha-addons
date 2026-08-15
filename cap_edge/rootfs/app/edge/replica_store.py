@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS doors (
     ha_lock_entity_id TEXT,
     ha_contact_entity_id TEXT,
     camera_provider TEXT,
-    camera_config_json TEXT
+    camera_config_json TEXT,
+    unlock_schedule_id INTEGER,
+    unlock_schedule_mode TEXT
 );
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -292,6 +294,16 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
             or len(contact) > 128
         ):
             contact = ""
+        unlock_sid = d.get("unlock_schedule_id")
+        try:
+            unlock_sid_i = int(unlock_sid) if unlock_sid not in (None, "") else None
+        except (TypeError, ValueError):
+            unlock_sid_i = None
+        unlock_mode = str(d.get("unlock_schedule_mode") or "off").strip().lower()
+        if unlock_mode not in ("off", "timed", "presence"):
+            unlock_mode = "off"
+        if unlock_mode == "off":
+            unlock_sid_i = None
         cam_provider = (d.get("camera_provider") or "").strip().lower() or None
         if cam_provider and cam_provider not in (
             "synology_ss",
@@ -313,8 +325,9 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 door_id, name, door_type, is_active, status_flag,
                 door_api_key_hash, edge_mode, site_id, customer_id,
                 open_seconds, stuck_open_seconds, ha_cover_entity_id, ha_lock_entity_id,
-                ha_contact_entity_id, camera_provider, camera_config_json
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ha_contact_entity_id, camera_provider, camera_config_json,
+                unlock_schedule_id, unlock_schedule_mode
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 str(d.get("door_id")),
@@ -333,6 +346,8 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 contact or None,
                 cam_provider,
                 cam_cfg,
+                unlock_sid_i,
+                unlock_mode,
             ),
         )
     for u in payload.get("users") or []:

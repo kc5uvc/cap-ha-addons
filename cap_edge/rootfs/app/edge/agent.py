@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -132,6 +132,106 @@ def _iface_ipv4(iface: str) -> Optional[str]:
                 pass
 
 
+def _is_ha_docker_ipv4(ip: str) -> bool:
+    """True for HA Supervisor add-on / Docker bridge addresses (not browser-reachable)."""
+    parts = (ip or "").strip().split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    # Default Docker bridge + HAOS hassio network (172.30.32.0/23).
+    if a == 172 and b == 17:
+        return True
+    if a == 172 and b == 30:
+        return True
+    return False
+
+
+def _ipv4_host_from_cidr(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            got = _ipv4_host_from_cidr(item)
+            if got:
+                return got
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    host = text.split("/", 1)[0].strip()
+    if not host or host.startswith("127.") or host.startswith("169.254."):
+        return None
+    if _is_ha_docker_ipv4(host):
+        return None
+    parts = host.split(".")
+    if len(parts) != 4:
+        return None
+    try:
+        if not all(0 <= int(p) <= 255 for p in parts):
+            return None
+    except ValueError:
+        return None
+    return host
+
+
+def _supervisor_host_ipv4() -> Optional[str]:
+    """
+    When running as an HAOS add-on, ask Supervisor for the host LAN IP.
+    Container eth0 is 172.30.x — browsers on the LAN cannot open that.
+    Requires hassio_api: true (SUPERVISOR_TOKEN).
+    """
+    token = (os.environ.get("SUPERVISOR_TOKEN") or "").strip()
+    if not token:
+        return None
+    try:
+        req = urllib.request.Request(
+            "http://supervisor/network/info",
+            headers={"Authorization": f"Bearer {token}"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        data = payload if isinstance(payload, dict) else {}
+    ifaces = data.get("interfaces") if isinstance(data, dict) else None
+    if not isinstance(ifaces, list):
+        return None
+
+    def pick(iface: dict) -> Optional[str]:
+        ipv4 = iface.get("ipv4") if isinstance(iface, dict) else None
+        if not isinstance(ipv4, dict):
+            return None
+        return _ipv4_host_from_cidr(
+            ipv4.get("ip_address")
+            if ipv4.get("ip_address") is not None
+            else ipv4.get("address")
+        )
+
+    # Prefer primary connected interface.
+    for iface in ifaces:
+        if not isinstance(iface, dict):
+            continue
+        if iface.get("primary") and iface.get("connected", True):
+            ip = pick(iface)
+            if ip:
+                return ip
+    for iface in ifaces:
+        if not isinstance(iface, dict):
+            continue
+        if iface.get("connected", True) is False:
+            continue
+        ip = pick(iface)
+        if ip:
+            return ip
+    return None
+
+
 def _primary_ipv4(preferred_iface: Optional[str] = None) -> Optional[str]:
     candidates = []
     if preferred_iface:
@@ -143,14 +243,14 @@ def _primary_ipv4(preferred_iface: Optional[str] = None) -> Optional[str]:
             continue
         seen.add(iface)
         ip = _iface_ipv4(iface)
-        if ip and not ip.startswith("127."):
+        if ip and not ip.startswith("127.") and not _is_ha_docker_ipv4(ip):
             return ip
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.connect(("8.8.8.8", 80))
         ip = sock.getsockname()[0]
         sock.close()
-        if ip and not ip.startswith("127."):
+        if ip and not ip.startswith("127.") and not _is_ha_docker_ipv4(ip):
             return ip
     except OSError:
         pass
@@ -212,10 +312,29 @@ def resolve_hardware_id(explicit: Optional[str], data_dir: Optional[Path] = None
 
 
 def reported_base_url(port: int, iface: Optional[str]) -> Optional[str]:
-    ip = _primary_ipv4(iface)
+    """
+    LAN URL browsers can reach for Command / pairing.
+    Order: EDGE_REPORTED_BASE_URL override → Supervisor host IP (HAOS) →
+    host NIC / route IP (Pi). Never publish HA Docker 172.30.x addresses.
+    """
+    override = (os.environ.get("EDGE_REPORTED_BASE_URL") or "").strip().rstrip("/")
+    if override:
+        if not override.startswith("http://") and not override.startswith("https://"):
+            override = "http://" + override
+        return override
+    host_override = (os.environ.get("EDGE_REPORTED_HOST") or "").strip()
+    if host_override:
+        host_override = host_override.replace("http://", "").replace("https://", "")
+        host_override = host_override.split("/")[0].strip()
+        if host_override:
+            if ":" in host_override and not host_override.startswith("["):
+                # Already has port
+                return f"http://{host_override}"
+            return f"http://{host_override}:{int(port)}"
+    ip = _supervisor_host_ipv4() or _primary_ipv4(iface)
     if not ip:
         return None
-    return f"http://{ip}:{port}"
+    return f"http://{ip}:{int(port)}"
 
 
 class State:
@@ -811,6 +930,19 @@ def main() -> int:
                     pass
                 command.record_access_for_command(evt)
             if door_id and (resp.get("granted") or resp.get("access")):
+                try:
+                    from edge.unlock_schedule import arm_presence
+
+                    arm_presence(
+                        state.conn,
+                        state.runtime,
+                        door_id,
+                        data_dir=state.data_dir,
+                        source="grant",
+                        log=print,
+                    )
+                except Exception as e:
+                    print(f"[unlock_sched] arm on grant failed: {e}", file=sys.stderr)
                 open_sec = 5.0
                 try:
                     os_row = state.conn.execute(
@@ -980,6 +1112,19 @@ def main() -> int:
             except Exception as e:
                 print(f"[local_access] command record failed: {e}", file=sys.stderr)
             if resp.get("granted"):
+                try:
+                    from edge.unlock_schedule import arm_presence
+
+                    arm_presence(
+                        state.conn,
+                        state.runtime,
+                        str(door_id),
+                        data_dir=state.data_dir,
+                        source=str(resp.get("kind") or "local_access"),
+                        log=print,
+                    )
+                except Exception as e:
+                    print(f"[unlock_sched] arm on local failed: {e}", file=sys.stderr)
                 open_sec = 5.0
                 try:
                     if resp.get("open_seconds") is not None:
@@ -1357,6 +1502,24 @@ def main() -> int:
                         print(f"[usercode] tick failed: {e}", file=sys.stderr)
 
                 threading.Thread(target=_bg_usercodes_tick, daemon=True).start()
+
+                # Door unlock schedules (timed / presence → held).
+                def _bg_unlock_sched_tick():
+                    try:
+                        from edge.unlock_schedule import reconcile_all
+
+                        summary = reconcile_all(
+                            state.conn,
+                            state.runtime,
+                            data_dir=state.data_dir,
+                            log=print,
+                        )
+                        if summary.get("held_on") or summary.get("held_off"):
+                            print(f"[unlock_sched] {summary}")
+                    except Exception as e:
+                        print(f"[unlock_sched] tick failed: {e}", file=sys.stderr)
+
+                threading.Thread(target=_bg_unlock_sched_tick, daemon=True).start()
 
             upd = resp.get("agent_update")
             if (

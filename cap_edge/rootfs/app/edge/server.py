@@ -944,6 +944,22 @@ def start_server(
                 self._send(status, resp)
                 return
 
+            if path == "/api/cameras/synology/list":
+                # CAP Board proxy uses edge_token (machine). No Command license gate —
+                # camera bind is useful on Edge-tier sites too.
+                auth = self._require_ha_auth(write=False)
+                if not auth:
+                    return
+                from edge.camera import list_synology_cameras
+
+                cfg = dict(data or {})
+                cams, detail = list_synology_cameras(cfg, timeout=12.0)
+                if detail != "ok":
+                    self._send(502, {"error": detail, "cameras": []})
+                    return
+                self._send(200, {"cameras": cams, "count": len(cams)})
+                return
+
             if path.startswith("/api/doors/") and path.endswith("/usercode_sync"):
                 auth = self._require_right("command_interact")
                 if not auth:

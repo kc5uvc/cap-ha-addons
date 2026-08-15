@@ -64,8 +64,11 @@ Command UI: `http://<ha-host>:8080/command/`.
 |--------|---------|---------|
 | `api_base` | `https://api.cloudaccesspro.net` | CAP Cloud API |
 | `insecure` | off | Skip TLS verify to CAP (lab only) |
+| `reported_host` | *(blank)* | Optional LAN IP/hostname browsers use for Command (e.g. `192.168.1.50`). Leave blank to auto-detect via Supervisor. |
 
 Supervisor owns add-on updates. Edge **OTA is disabled** inside this container (`CAP_EDGE_NO_AUTO_UPDATE=1`).
+
+**Open Edge Command** from CAP Cloud uses the phone-home LAN URL. Add-on **0.7.84+** reports the **HAOS host** IP (not the internal `172.30.x` Docker address). Port **8080** must stay published on the host.
 
 ## Shop Pi vs House HAOS
 

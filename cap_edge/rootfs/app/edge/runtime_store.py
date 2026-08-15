@@ -89,6 +89,14 @@ class RuntimeStore:
             self.conn.execute(
                 "ALTER TABLE door_runtime ADD COLUMN lock_jammed INTEGER NOT NULL DEFAULT 0"
             )
+        if "unlock_sched_armed" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN unlock_sched_armed INTEGER NOT NULL DEFAULT 0"
+            )
+        if "held_by_unlock_schedule" not in cols:
+            self.conn.execute(
+                "ALTER TABLE door_runtime ADD COLUMN held_by_unlock_schedule INTEGER NOT NULL DEFAULT 0"
+            )
         if "ha_battery_entity_id" not in cols:
             self.conn.execute(
                 "ALTER TABLE door_runtime ADD COLUMN ha_battery_entity_id TEXT"
@@ -302,12 +310,14 @@ class RuntimeStore:
         return {"seconds": seconds, "door_id": door_id}
 
     def set_held_unlocked(
-        self, door_id: str, held: bool, source: str = "CAP Command"
+        self, door_id: str, held: bool, source: str = "CAP Command",
+        *, by_schedule: bool = False,
     ) -> Optional[Dict[str, Any]]:
         door_id = str(door_id)
         with self._lock:
             row = self.conn.execute(
-                "SELECT door_id FROM door_runtime WHERE door_id = ?", (door_id,)
+                "SELECT door_id, held_unlocked, held_by_unlock_schedule FROM door_runtime WHERE door_id = ?",
+                (door_id,),
             ).fetchone()
             if not row:
                 return None
@@ -317,23 +327,49 @@ class RuntimeStore:
                     UPDATE door_runtime
                     SET held_unlocked = 1, unlock_until = NULL,
                         last_open_at = ?, last_open_source = ?, online = 1,
-                        stuck_deadline = NULL, forced_pending_at = NULL
+                        stuck_deadline = NULL, forced_pending_at = NULL,
+                        held_by_unlock_schedule = ?
                     WHERE door_id = ?
                     """,
-                    (time.time(), source, door_id),
+                    (time.time(), source, 1 if by_schedule else 0, door_id),
                 )
             else:
+                # Schedule release only clears holds it owns.
+                if by_schedule and not (
+                    row["held_by_unlock_schedule"]
+                    if "held_by_unlock_schedule" in row.keys()
+                    else 0
+                ):
+                    return self.get_status(door_id)
                 self.conn.execute(
                     """
                     UPDATE door_runtime
                     SET held_unlocked = 0, unlock_until = NULL,
-                        last_open_source = ?
+                        last_open_source = ?,
+                        held_by_unlock_schedule = 0
                     WHERE door_id = ?
                     """,
                     (source, door_id),
                 )
             self.conn.commit()
         return self.get_status(door_id)
+
+    def set_unlock_schedule_arm(self, door_id: str, armed: bool) -> None:
+        door_id = str(door_id)
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT door_id FROM door_runtime WHERE door_id = ?", (door_id,)
+            ).fetchone()
+            if not row:
+                return
+            self.conn.execute(
+                "UPDATE door_runtime SET unlock_sched_armed = ? WHERE door_id = ?",
+                (1 if armed else 0, door_id),
+            )
+            self.conn.commit()
+
+    def clear_unlock_schedule_arm(self, door_id: str) -> None:
+        self.set_unlock_schedule_arm(door_id, False)
 
     def set_deny_all(self, door_id: str, deny: bool) -> Optional[Dict[str, Any]]:
         door_id = str(door_id)
@@ -658,6 +694,14 @@ class RuntimeStore:
             "contact_open": bool(row["contact_open"]),
             "unlocked": unlocked,
             "held_unlocked": held,
+            "held_by_unlock_schedule": bool(
+                row["held_by_unlock_schedule"]
+            )
+            if "held_by_unlock_schedule" in keys
+            else False,
+            "unlock_sched_armed": bool(row["unlock_sched_armed"])
+            if "unlock_sched_armed" in keys
+            else False,
             "momentary_unlock": momentary,
             "deny_all": deny,
             "unlock_until": unlock_until if momentary else None,

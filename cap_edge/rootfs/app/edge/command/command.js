@@ -11,6 +11,14 @@
     }
   })();
 
+  const urlGrant = (() => {
+    try {
+      return (new URLSearchParams(location.search).get("grant") || "").trim();
+    } catch (e) {
+      return "";
+    }
+  })();
+
   const els = {
     gate: document.getElementById("gate"),
     app: document.getElementById("app"),
@@ -2468,6 +2476,10 @@
       els.gate.classList.remove("hidden");
       return;
     }
+    await loginWithCredentials({ assist, username, password });
+  });
+
+  async function loginWithCredentials({ assist, username, password }) {
     try {
       setConn("warn", "Signing in…");
       const body = assist
@@ -2481,7 +2493,7 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showGate(data.error || "Sign-in failed");
-        return;
+        return false;
       }
       state.token = data.token;
       state.rights = data.rights || {};
@@ -2496,15 +2508,25 @@
       state.user = loginUser;
       persistOperator(loginUser);
       sessionStorage.setItem(SESSION_KEY, state.token);
-      els.passwordInput.value = "";
+      if (els.passwordInput) els.passwordInput.value = "";
       if (els.assistInput) els.assistInput.value = "";
+      // Drop grant from URL so refresh does not re-consume / leak in history.
+      try {
+        if (urlGrant && window.history && window.history.replaceState) {
+          const u = new URL(location.href);
+          u.searchParams.delete("grant");
+          window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+        }
+      } catch (e) { /* ignore */ }
       await refreshOperatorPhotoCache();
       await boot();
+      return true;
     } catch (e) {
       clearSession();
       showGate(e.message || "Unable to sign in");
+      return false;
     }
-  });
+  }
 
   els.passwordInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") els.unlockBtn.click();
@@ -2870,6 +2892,10 @@
         clearSession();
         showGate(e.message || "Unable to unlock");
       });
+    } else if (urlGrant) {
+      if (els.assistInput) els.assistInput.value = urlGrant;
+      showGate("Signing in with CAP handoff…");
+      loginWithCredentials({ assist: urlGrant, username: "", password: "" });
     } else {
       showGate();
     }
