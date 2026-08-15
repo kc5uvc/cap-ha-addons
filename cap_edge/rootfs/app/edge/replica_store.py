@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS doors (
     camera_provider TEXT,
     camera_config_json TEXT,
     unlock_schedule_id INTEGER,
-    unlock_schedule_mode TEXT
+    unlock_schedule_mode TEXT,
+    attested INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -326,8 +327,8 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 door_api_key_hash, edge_mode, site_id, customer_id,
                 open_seconds, stuck_open_seconds, ha_cover_entity_id, ha_lock_entity_id,
                 ha_contact_entity_id, camera_provider, camera_config_json,
-                unlock_schedule_id, unlock_schedule_mode
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                unlock_schedule_id, unlock_schedule_mode, attested
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 str(d.get("door_id")),
@@ -348,6 +349,7 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 cam_cfg,
                 unlock_sid_i,
                 unlock_mode,
+                1 if d.get("attested") in (1, True, "1") else 0,
             ),
         )
     for u in payload.get("users") or []:
