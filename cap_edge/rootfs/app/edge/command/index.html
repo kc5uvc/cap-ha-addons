@@ -179,21 +179,24 @@
     </div>
   </div>
 
-  <div id="liveModal" class="popover-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="popover live-popover">
-      <header>
+  <div id="liveModal" class="popover hidden" role="dialog" aria-modal="true">
+    <div class="popover-card live-card">
+      <div class="popover-head">
         <div>
           <h2 id="liveTitle">Live view</h2>
           <p class="muted" id="liveSub">Camera</p>
         </div>
-        <button type="button" id="liveClose" class="btn icon" aria-label="Close">✕</button>
-      </header>
+        <div class="live-header-actions">
+          <button type="button" id="liveGoLive" class="btn ghost hidden">Live</button>
+          <button type="button" id="liveClose" class="btn icon" aria-label="Close">✕</button>
+        </div>
+      </div>
       <div class="live-body">
         <img id="liveImg" alt="Live view" />
       </div>
     </div>
   </div>
 
-  <script src="command.js?v=0.7.79"></script>
+  <script src="command.js?v=0.7.85"></script>
 </body>
 </html>

@@ -84,6 +84,7 @@
     liveTitle: document.getElementById("liveTitle"),
     liveSub: document.getElementById("liveSub"),
     liveClose: document.getElementById("liveClose"),
+    liveGoLive: document.getElementById("liveGoLive"),
     liveImg: document.getElementById("liveImg"),
   };
 
@@ -128,6 +129,7 @@
     saveInFlight: 0,
     saveChain: Promise.resolve(),
     popDoorId: null,
+    liveDoorId: null,
     mapDrag: null,
     newPageType: "grid",
   };
@@ -1649,7 +1651,7 @@
           </div>
         </div>
         ${(door.has_camera || door.camera_provider) && mode !== "map"
-          ? `<div class="tile-cam"><img alt="" class="tile-cam-img" /></div>`
+          ? `<div class="tile-cam" title="Enlarge camera"><img alt="" class="tile-cam-img" /></div>`
           : ""}
         <div class="tile-foot">
           <span class="foot-online" title="${escapeHtml(foot.title)}">${foot.html}</span>
@@ -1659,11 +1661,19 @@
     `;
     tile.querySelector(".door-name").textContent = door.name || door.door_id;
     const camImg = tile.querySelector(".tile-cam-img");
+    const camWrap = tile.querySelector(".tile-cam");
     if (camImg) {
       const snap =
         door.camera_snapshot_url ||
         `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`;
       loadAuthImage(camImg, snap);
+    }
+    if (camWrap) {
+      camWrap.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        openCameraPreview(getDoor(door.door_id) || door, { live: false });
+      });
     }
     if (isCommandActor(summary)) {
       paintDoorOperatorAvatar(
@@ -1995,12 +2005,19 @@
     `;
     const img = slot.querySelector("img");
     loadAuthImage(img, snap);
+    if (img) {
+      img.title = "Enlarge camera";
+      img.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openCameraPreview(door, { live: false });
+      });
+    }
     const liveBtn = slot.querySelector("[data-cam-live]");
     const snapBtn = slot.querySelector("[data-cam-snap]");
     if (liveBtn) {
       liveBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        openLiveView(door);
+        openCameraPreview(door, { live: true });
       });
     }
     if (snapBtn) {
@@ -2036,13 +2053,38 @@
     } catch (e) { /* ignore */ }
   }
 
-  async function openLiveView(door) {
+  async function openCameraPreview(door, opts) {
     if (!door || !els.liveModal) return;
+    const live = !!(opts && opts.live);
+    state.liveDoorId = door.door_id;
     if (els.liveTitle) els.liveTitle.textContent = door.name || door.door_id;
-    if (els.liveSub) els.liveSub.textContent = "Live view";
-    const streamUrl = `/api/doors/${encodeURIComponent(door.door_id)}/camera/stream`;
-    await loadAuthImage(els.liveImg, streamUrl);
+    if (els.liveSub) {
+      els.liveSub.textContent = live ? "Live view" : "Camera still";
+    }
+    if (els.liveGoLive) {
+      els.liveGoLive.classList.toggle("hidden", live);
+    }
+    if (els.liveImg) {
+      els.liveImg.removeAttribute("src");
+      if (els.liveImg._blobUrl) {
+        try { URL.revokeObjectURL(els.liveImg._blobUrl); } catch (e) { /* ignore */ }
+        els.liveImg._blobUrl = null;
+      }
+    }
     els.liveModal.classList.remove("hidden");
+    if (live) {
+      const streamUrl = `/api/doors/${encodeURIComponent(door.door_id)}/camera/stream`;
+      await loadAuthImage(els.liveImg, streamUrl);
+      return;
+    }
+    const snap =
+      door.camera_snapshot_url ||
+      `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`;
+    await loadAuthImage(els.liveImg, snap);
+  }
+
+  async function openLiveView(door) {
+    return openCameraPreview(door, { live: true });
   }
 
   async function openPopover(doorId) {
@@ -2718,11 +2760,21 @@
   if (els.liveClose) {
     els.liveClose.addEventListener("click", () => {
       if (els.liveModal) els.liveModal.classList.add("hidden");
+      state.liveDoorId = null;
+    });
+  }
+  if (els.liveGoLive) {
+    els.liveGoLive.addEventListener("click", () => {
+      const door = state.liveDoorId ? state.doors.get(state.liveDoorId) : null;
+      if (door) openCameraPreview(door, { live: true });
     });
   }
   if (els.liveModal) {
     els.liveModal.addEventListener("click", (e) => {
-      if (e.target === els.liveModal) els.liveModal.classList.add("hidden");
+      if (e.target === els.liveModal) {
+        els.liveModal.classList.add("hidden");
+        state.liveDoorId = null;
+      }
     });
   }
   els.popover.addEventListener("click", (e) => {
