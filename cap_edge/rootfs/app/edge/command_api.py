@@ -874,6 +874,154 @@ class CommandApi:
         )
         return entry
 
+    def _record_ha_unlock_denied(
+        self,
+        row,
+        reason: str,
+        *,
+        user_id: Optional[int] = None,
+        user_name: Optional[str] = None,
+    ) -> None:
+        evt = {
+            "door_id": row["door_id"],
+            "door_name": row["name"],
+            "granted": False,
+            "reason": reason or "Access denied",
+            "user_id": user_id,
+            "user_hint": user_name or "Home Assistant",
+            "source": "Home Assistant",
+            "duration_ms": 0,
+            "customer_id": row["customer_id"],
+            "site_id": row["site_id"],
+            "kind": "ha_unlock_denied",
+            "badge": "denied",
+        }
+        self.event_enqueue(evt)
+        self.record_access_for_command(evt)
+
+    def _authorize_ha_unlock(self, row, body: Dict[str, Any]):
+        """Resolve the HA actor within the door tenant and run normal door ACL."""
+        ha_uid = (body.get("ha_user_id") or "").strip()
+        if not ha_uid:
+            reason = "Home Assistant user is not linked to a CAP user"
+            self._record_ha_unlock_denied(row, reason)
+            return None, None, (
+                {"error": reason, "code": "ha_user_unlinked"},
+                403,
+            )
+
+        try:
+            urow = self.replica.execute(
+                """
+                SELECT user_id, name, first_name, last_name, username,
+                       is_active, status_flag
+                FROM users
+                WHERE customer_id = ?
+                  AND LOWER(TRIM(COALESCE(ha_user_id, ''))) = LOWER(?)
+                  AND (status_flag IS NULL OR status_flag != 'deleted')
+                LIMIT 1
+                """,
+                (row["customer_id"], ha_uid),
+            ).fetchone()
+        except Exception:
+            urow = None
+        if not urow or not urow["is_active"]:
+            reason = "Home Assistant user is not linked to a CAP user"
+            self._record_ha_unlock_denied(row, reason)
+            return None, None, (
+                {"error": reason, "code": "ha_user_unlinked"},
+                403,
+            )
+
+        acl_user_id = int(urow["user_id"])
+        acl_user_name = (
+            (urow["name"] or "").strip()
+            or f"{(urow['first_name'] or '').strip()} {(urow['last_name'] or '').strip()}".strip()
+            or (urow["username"] or "").strip()
+            or f"User {acl_user_id}"
+        )
+        try:
+            from access_evaluate import (
+                SqliteParamCursor,
+                evaluate_door_access,
+                normalize_site_timezone,
+            )
+
+            cur = SqliteParamCursor(self.replica)
+            cur.execute(
+                """
+                SELECT 1 AS ok
+                FROM users u
+                WHERE u.user_id = %s
+                  AND u.customer_id = %s
+                  AND (
+                        u.primary_site_id = %s
+                     OR EXISTS (
+                            SELECT 1 FROM user_site_access usa
+                            WHERE usa.user_id = u.user_id AND usa.site_id = %s
+                        )
+                  )
+                LIMIT 1
+                """,
+                (
+                    acl_user_id,
+                    row["customer_id"],
+                    row["site_id"],
+                    row["site_id"],
+                ),
+            )
+            if not cur.fetchone():
+                reason = "User not assigned to this site"
+                self._record_ha_unlock_denied(
+                    row,
+                    reason,
+                    user_id=acl_user_id,
+                    user_name=acl_user_name,
+                )
+                return None, None, (
+                    {"error": reason, "code": "ha_acl_denied", "granted": False},
+                    403,
+                )
+
+            try:
+                srow = self.replica.execute(
+                    "SELECT timezone FROM sites WHERE site_id = ? AND customer_id = ?",
+                    (row["site_id"], row["customer_id"]),
+                ).fetchone()
+                site_tz = normalize_site_timezone(
+                    srow["timezone"] if srow else None
+                )
+            except Exception:
+                site_tz = normalize_site_timezone(None)
+            granted, reason, _trace = evaluate_door_access(
+                cur, acl_user_id, row["door_id"], site_timezone=site_tz
+            )
+            if not granted:
+                self._record_ha_unlock_denied(
+                    row,
+                    reason or "Access denied",
+                    user_id=acl_user_id,
+                    user_name=acl_user_name,
+                )
+                return None, None, (
+                    {
+                        "error": reason or "Access denied",
+                        "code": "ha_acl_denied",
+                        "granted": False,
+                    },
+                    403,
+                )
+        except Exception as e:
+            print(
+                f"[command] HA ACL check failed door={row['door_id']}: {e}",
+                flush=True,
+            )
+            return None, None, (
+                {"error": "Access check failed", "code": "ha_acl_error"},
+                500,
+            )
+        return acl_user_id, acl_user_name, None
+
     def door_open(self, door_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
         row = self.replica.execute(
             """
@@ -900,83 +1048,11 @@ class CommandApi:
         acl_user_id = None
         acl_user_name = None
         if source == "Home Assistant":
-            ha_uid = (body.get("ha_user_id") or "").strip()
-            if not ha_uid:
-                return {
-                    "error": "Home Assistant user is not linked to a CAP user",
-                    "code": "ha_user_unlinked",
-                }, 403
-            try:
-                urow = self.replica.execute(
-                    """
-                    SELECT user_id, name, first_name, last_name, username, is_active, status_flag
-                    FROM users
-                    WHERE LOWER(TRIM(COALESCE(ha_user_id, ''))) = LOWER(?)
-                      AND (status_flag IS NULL OR status_flag != 'deleted')
-                    LIMIT 1
-                    """,
-                    (ha_uid,),
-                ).fetchone()
-            except Exception:
-                urow = None
-            if not urow or not urow["is_active"]:
-                return {
-                    "error": "Home Assistant user is not linked to a CAP user",
-                    "code": "ha_user_unlinked",
-                }, 403
-            acl_user_id = int(urow["user_id"])
-            acl_user_name = (
-                (urow["name"] or "").strip()
-                or f"{(urow['first_name'] or '').strip()} {(urow['last_name'] or '').strip()}".strip()
-                or (urow["username"] or "").strip()
-                or f"User {acl_user_id}"
+            acl_user_id, acl_user_name, auth_error = self._authorize_ha_unlock(
+                row, body
             )
-            try:
-                from access_evaluate import (
-                    SqliteParamCursor,
-                    evaluate_door_access,
-                    normalize_site_timezone,
-                )
-
-                cur = SqliteParamCursor(self.replica)
-                try:
-                    srow = self.replica.execute(
-                        "SELECT timezone FROM sites WHERE site_id = ?",
-                        (row["site_id"],),
-                    ).fetchone()
-                    site_tz = normalize_site_timezone(
-                        srow["timezone"] if srow else None
-                    )
-                except Exception:
-                    site_tz = normalize_site_timezone(None)
-                granted, reason, _trace = evaluate_door_access(
-                    cur, acl_user_id, door_id, site_timezone=site_tz
-                )
-                if not granted:
-                    evt = {
-                        "door_id": door_id,
-                        "door_name": row["name"],
-                        "granted": False,
-                        "reason": reason or "Access denied",
-                        "user_id": acl_user_id,
-                        "user_hint": acl_user_name,
-                        "source": "Home Assistant",
-                        "duration_ms": 0,
-                        "customer_id": row["customer_id"],
-                        "site_id": row["site_id"],
-                        "kind": "ha_unlock_denied",
-                        "badge": "denied",
-                    }
-                    self.event_enqueue(evt)
-                    self.record_access_for_command(evt)
-                    return {
-                        "error": reason or "Access denied",
-                        "code": "ha_acl_denied",
-                        "granted": False,
-                    }, 403
-            except Exception as e:
-                print(f"[command] HA ACL check failed door={door_id}: {e}", flush=True)
-                return {"error": "Access check failed", "code": "ha_acl_error"}, 500
+            if auth_error:
+                return auth_error
 
         default_sec = self._open_seconds(row)
         try:
@@ -1244,6 +1320,7 @@ class CommandApi:
                 "door_name": row["name"] if row is not None else door_id,
                 "granted": True,
                 "reason": reason,
+                "user_id": body.get("user_id"),
                 "user_hint": body.get("user_hint") or default_hint,
                 "source": source,
                 "duration_ms": 0,
@@ -1291,13 +1368,6 @@ class CommandApi:
         if (row["status_flag"] or "active") == "deleted" or not row["is_active"]:
             return {"error": "Door inactive"}, 403
 
-        st = self.runtime.get_status(door_id)
-        if not st:
-            self.runtime.seed_from_replica(self.replica)
-            st = self.runtime.get_status(door_id)
-        if not st:
-            return {"error": "Door runtime missing"}, 404
-
         raw_source = (body.get("source") or "").strip()
         if raw_source.lower() in ("home assistant", "ha", "home_assistant"):
             source = "Home Assistant"
@@ -1311,9 +1381,35 @@ class CommandApi:
             source = "CAP Command"
             default_hint = "Command operator"
             reason_lock = "Locked (Command)"
-        changed = []
 
         cover_action = (body.get("cover_action") or "").strip().lower()
+        lock_action = (body.get("lock_action") or "").strip().lower()
+        ha_unlock_requested = (
+            cover_action == "open"
+            or lock_action == "unlock"
+            or (
+                "held_unlocked" in body
+                and bool(body.get("held_unlocked"))
+            )
+        )
+        if source == "Home Assistant" and ha_unlock_requested:
+            acl_user_id, acl_user_name, auth_error = self._authorize_ha_unlock(
+                row, body
+            )
+            if auth_error:
+                return auth_error
+            body["user_id"] = acl_user_id
+            body["user_hint"] = acl_user_name
+
+        st = self.runtime.get_status(door_id)
+        if not st:
+            self.runtime.seed_from_replica(self.replica)
+            st = self.runtime.get_status(door_id)
+        if not st:
+            return {"error": "Door runtime missing"}, 404
+
+        changed = []
+
         if cover_action in ("open", "close"):
             try:
                 from edge.ha.covers import (
@@ -1363,6 +1459,7 @@ class CommandApi:
                 "door_name": row["name"],
                 "granted": True,
                 "reason": reason,
+                "user_id": body.get("user_id"),
                 "user_hint": body.get("user_hint") or default_hint,
                 "source": source,
                 "duration_ms": 0,
@@ -1374,7 +1471,6 @@ class CommandApi:
             self.event_enqueue(evt)
             self.record_access_for_command(evt)
 
-        lock_action = (body.get("lock_action") or "").strip().lower()
         if lock_action in ("unlock", "lock") and "cover_action" not in body:
             try:
                 from edge.ha.locks import (
@@ -1456,6 +1552,7 @@ class CommandApi:
                 "door_name": row["name"],
                 "granted": True,
                 "reason": "Held unlock" if held else reason_lock,
+                "user_id": body.get("user_id"),
                 "user_hint": body.get("user_hint") or default_hint,
                 "source": source,
                 "duration_ms": 0,
@@ -1475,6 +1572,7 @@ class CommandApi:
                 "door_name": row["name"],
                 "granted": False,
                 "reason": "Deny all access ON" if deny else "Deny all access OFF",
+                "user_id": body.get("user_id"),
                 "user_hint": body.get("user_hint") or default_hint,
                 "source": source,
                 "duration_ms": 0,
