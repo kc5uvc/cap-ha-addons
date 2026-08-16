@@ -1391,6 +1391,10 @@ class CommandApi:
                 "held_unlocked" in body
                 and bool(body.get("held_unlocked"))
             )
+            or (
+                "deny_all" in body
+                and not bool(body.get("deny_all"))
+            )
         )
         if source == "Home Assistant" and ha_unlock_requested:
             acl_user_id, acl_user_name, auth_error = self._authorize_ha_unlock(
