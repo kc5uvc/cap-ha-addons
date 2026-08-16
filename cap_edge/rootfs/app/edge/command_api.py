@@ -1789,18 +1789,18 @@ class CommandApi:
                 "has_grant_still": has_still,
                 "has_account_photo": bool(has_photo and uid is not None),
                 "account_photo_url": photo_url if uid is not None else None,
-            "grant_still_url": (
-                f"/api/doors/{door_id}/camera/grant_still" if has_still else None
-            ),
-            "download_url": (
-                f"/api/doors/{door_id}/camera/grant_still?download=1"
-                if has_still
-                else None
-            ),
-            "kind": "grant",
-        },
-        200,
-    )
+                "grant_still_url": (
+                    f"/api/doors/{door_id}/camera/grant_still" if has_still else None
+                ),
+                "download_url": (
+                    f"/api/doors/{door_id}/camera/grant_still?download=1"
+                    if has_still
+                    else None
+                ),
+                "kind": "grant",
+            },
+            200,
+        )
 
     def _photo_url_for_user(self, uid) -> Optional[str]:
         if uid is None:

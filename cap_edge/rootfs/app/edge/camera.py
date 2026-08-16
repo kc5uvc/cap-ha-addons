@@ -432,9 +432,8 @@ def _synology_logout(host: str, sid: str, cfg: Dict[str, Any]) -> None:
 def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     """
     Hosts to try. Keep this short — long candidate lists made List cameras ~20s.
-    When try_loopback (CAP on NAS), prefer 127.0.0.1 first so we don't wait on
-    DNS/WAN hostnames that hang before the local SS port is tried.
-    Remembered winning host (if any) is tried first.
+    Prefer remembered winner, then HTTPS DSM (loopback / :5001), then explicit host.
+    HTTP :5000 is last: it often accepts TCP then stalls on SS APIs.
     """
     raw = (cfg.get("host") or "").strip().rstrip("/")
     out: List[str] = []
@@ -448,36 +447,58 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
         if h not in out:
             out.append(h)
 
-    # HTTPS DSM first on loopback — http:5000 often accepts then stalls on SS APIs.
+    # Remembered winner first (warm path).
+    pref = _ss_preferred_host(cfg)
+    if pref:
+        add(pref)
+
+    # HTTPS DSM first — http:5000 often accepts then stalls on SS APIs.
     if cfg.get("try_loopback"):
         add("https://127.0.0.1:5001")
-        add("http://127.0.0.1:5000")
-    add(raw)
-    if raw.startswith("http://") and ":5000" in raw:
-        add(raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1))
-    elif raw.startswith("http://") and ":5001" in raw:
-        # User typed http on 5001 — also try https on 5001
-        add(raw.replace("http://", "https://", 1))
 
-    pref = _ss_preferred_host(cfg)
-    if pref and pref in out:
-        out = [pref] + [h for h in out if h != pref]
-    elif pref:
-        out = [pref] + out
+    http_stall: Optional[str] = None
+    if raw.startswith("http://") and ":5000" in raw:
+        # Prefer HTTPS twin before the stall-prone HTTP URL itself.
+        add(raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1))
+        http_stall = raw
+    elif raw.startswith("http://") and ":5001" in raw:
+        add(raw.replace("http://", "https://", 1))
+        add(raw)
+    elif raw.startswith("https://") and ":5001" in raw:
+        add(raw)
+        http_stall = raw.replace("https://", "http://", 1).replace(":5001", ":5000", 1)
+    else:
+        add(raw)
+
+    # HTTP loopback / :5000 last (stall risk).
+    if cfg.get("try_loopback"):
+        add("http://127.0.0.1:5000")
+    if http_stall:
+        add(http_stall)
+
     return out
 
 
 def _synology_attempt_timeout(
     cfg: Dict[str, Any], timeout: float, *, host: Optional[str] = None
 ) -> float:
-    """Per-host timeout: fail fast on loopback / multi-candidate chains."""
+    """Per-host timeout: fail fast on loopback / multi-candidate / stall-prone HTTP."""
+    h = (host or "").lower()
     if host and _is_loopback_host(host):
         # Connection refused is fast; hung accept needs a hard ceiling.
         return max(0.45, min(float(timeout), 0.85))
+    # HTTP :5000 on DSM often accepts then stalls — never burn the full budget.
+    if h.startswith("http://") and (":5000" in h or h.count(":") == 1):
+        return max(0.6, min(float(timeout), 1.1))
     n = max(1, len(_synology_host_candidates(cfg)))
     if n <= 1:
         return max(1.5, float(timeout))
-    return max(1.2, min(float(timeout), 2.0))
+    return max(1.0, min(float(timeout), 1.8))
+
+
+def _is_timeout_detail(detail: str) -> bool:
+    d = (detail or "").lower()
+    return "timed out" in d or "timeout" in d or "time out" in d
 
 
 def _synology_ssl_ctx(host: str, cfg: Dict[str, Any]):
@@ -556,12 +577,20 @@ def list_synology_cameras(
     List Surveillance Station cameras.
     Returns ([{camera_id, name, has_liveview?}, ...], detail).
     resolve_liveview defaults False (list stays snappy); Save resolves RTSP.
+    Soft wall-clock budget so multi-host stalls cannot run ~10–20s.
     """
     last_err = "missing_ss_host"
+    deadline = time.time() + max(2.5, min(float(timeout) + 1.5, 6.0))
     for host in _synology_host_candidates(cfg):
+        if time.time() >= deadline:
+            last_err = "timed out"
+            break
         trial = dict(cfg)
         trial["host"] = host
         attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
+        # Don't let a single attempt blow past the remaining budget.
+        remain = max(0.4, deadline - time.time())
+        attempt_to = min(attempt_to, remain)
         try:
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
             if login_err == "ss_login_failed":
@@ -573,6 +602,9 @@ def list_synology_cameras(
             cameras: List[Dict[str, Any]] = []
             list_ok = False
             for ver in (9, 1):
+                if time.time() >= deadline:
+                    last_err = "timed out"
+                    break
                 list_url = (
                     f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
                     f"&version={ver}&method=List&_sid={quote(str(sid))}"
@@ -616,7 +648,7 @@ def list_synology_cameras(
                     sid,
                     trial,
                     [c["camera_id"] for c in cameras],
-                    timeout=attempt_to,
+                    timeout=min(attempt_to, max(0.4, deadline - time.time())),
                 )
                 for c in cameras:
                     c["has_liveview"] = str(c["camera_id"]) in paths
@@ -628,6 +660,8 @@ def list_synology_cameras(
         except Exception as e:
             last_err = str(e)[:160]
             continue
+    if _is_timeout_detail(last_err):
+        return [], "timed out"
     return [], last_err
 
 
