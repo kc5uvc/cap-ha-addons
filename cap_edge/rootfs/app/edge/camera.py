@@ -682,10 +682,15 @@ def resolve_synology_liveview(
     if not ids:
         return {}, "missing_ss_camera"
     last_err = "missing_ss_host"
+    deadline = time.time() + max(2.0, min(float(timeout) + 1.0, 5.5))
     for host in _synology_host_candidates(cfg):
+        if time.time() >= deadline:
+            last_err = "timed out"
+            break
         trial = dict(cfg)
         trial["host"] = host
         attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
+        attempt_to = min(attempt_to, max(0.4, deadline - time.time()))
         try:
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
             if login_err == "ss_login_failed":
@@ -694,7 +699,11 @@ def resolve_synology_liveview(
                 last_err = login_err
                 continue
             paths = _synology_fetch_liveview_map(
-                host, sid, trial, list(ids), timeout=attempt_to
+                host,
+                sid,
+                trial,
+                list(ids),
+                timeout=min(attempt_to, max(0.4, deadline - time.time())),
             )
             if paths:
                 _ss_remember_host(cfg, host)
@@ -704,6 +713,8 @@ def resolve_synology_liveview(
         except Exception as e:
             last_err = str(e)[:160]
             continue
+    if _is_timeout_detail(last_err):
+        return {}, "timed out"
     return {}, last_err
 
 
@@ -725,10 +736,15 @@ def resolve_synology_snapshot_url(
     if camera_id is None or str(camera_id).strip() == "":
         return None, "missing_ss_camera"
     last_err = "missing_ss_host"
+    deadline = time.time() + max(2.0, min(float(timeout) + 1.0, 5.5))
     for host in _synology_host_candidates(cfg):
+        if time.time() >= deadline:
+            last_err = "timed out"
+            break
         trial = dict(cfg)
         trial["host"] = host
         attempt_to = _synology_attempt_timeout(cfg, timeout, host=host)
+        attempt_to = min(attempt_to, max(0.4, deadline - time.time()))
         try:
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
             if login_err == "ss_login_failed":
@@ -739,6 +755,9 @@ def resolve_synology_snapshot_url(
             ctx = _synology_ssl_ctx(host, trial)
             path = None
             for ver in (8, 9, 1):
+                if time.time() >= deadline:
+                    last_err = "timed out"
+                    break
                 info_url = (
                     f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
                     f"&version={ver}&method=GetInfo"
@@ -747,7 +766,9 @@ def resolve_synology_snapshot_url(
                 )
                 try:
                     with urllib.request.urlopen(
-                        info_url, timeout=attempt_to, context=ctx
+                        info_url,
+                        timeout=min(attempt_to, max(0.4, deadline - time.time())),
+                        context=ctx,
                     ) as resp:
                         payload = json.loads(
                             resp.read().decode("utf-8", errors="replace")
@@ -805,8 +826,11 @@ def resolve_synology_snapshot_url(
                     (parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment)
                 )
             # Probe without SID.
+            remain = max(0.4, deadline - time.time())
             bare_cfg = dict(trial)
-            jpeg, detail = _http_jpeg(abs_url, bare_cfg, timeout=min(2.5, attempt_to))
+            jpeg, detail = _http_jpeg(
+                abs_url, bare_cfg, timeout=min(1.5, attempt_to, remain)
+            )
             if jpeg:
                 _ss_remember_host(cfg, host)
                 return abs_url, "ok_snapshot_url"
@@ -814,7 +838,10 @@ def resolve_synology_snapshot_url(
             with_sid = abs_url
             join = "&" if "?" in with_sid else "?"
             with_sid = f"{with_sid}{join}_sid={quote(str(sid))}"
-            jpeg2, _ = _http_jpeg(with_sid, bare_cfg, timeout=min(2.5, attempt_to))
+            remain = max(0.4, deadline - time.time())
+            jpeg2, _ = _http_jpeg(
+                with_sid, bare_cfg, timeout=min(1.5, attempt_to, remain)
+            )
             if jpeg2:
                 _ss_remember_host(cfg, host)
                 return None, "sid_bound_only"
@@ -823,6 +850,8 @@ def resolve_synology_snapshot_url(
         except Exception as e:
             last_err = str(e)[:160]
             continue
+    if _is_timeout_detail(last_err):
+        return None, "timed out"
     return None, last_err
 
 
