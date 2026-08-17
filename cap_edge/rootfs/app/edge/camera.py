@@ -289,6 +289,24 @@ def _is_loopback_host(host: str) -> bool:
     return "127.0.0.1" in h or "localhost" in h
 
 
+def _is_private_lan_host(host: str) -> bool:
+    """True for RFC1918 / link-local literals (typical DSM self-signed LAN)."""
+    try:
+        from urllib.parse import urlparse
+        import ipaddress
+
+        raw = (host or "").strip()
+        if not raw:
+            return False
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        hostname = (parsed.hostname or "").strip()
+        if not hostname:
+            return False
+        return ipaddress.ip_address(hostname).is_private
+    except Exception:
+        return False
+
+
 def _ss_password_fp(password: Any) -> str:
     return hashlib.sha256(str(password or "").encode("utf-8")).hexdigest()[:16]
 
@@ -432,8 +450,15 @@ def _synology_logout(host: str, sid: str, cfg: Dict[str, Any]) -> None:
 def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     """
     Hosts to try. Keep this short — long candidate lists made List cameras ~20s.
-    Prefer remembered winner, then HTTPS DSM (loopback / :5001), then explicit host.
-    HTTP :5000 is last: it often accepts TCP then stalls on SS APIs.
+
+    Order (important for CAP-on-NAS):
+      1) remembered winner
+      2) configured host (HTTPS :5001 twin before HTTP :5000)
+      3) loopback HTTPS / HTTP (optional) — DSM sometimes stalls on 127.0.0.1
+      4) HTTP :5000 stall URL last
+
+    Trying loopback *before* the configured LAN URL burned the wall-clock
+    budget when 127.0.0.1:5001 accepted then returned 0 bytes.
     """
     raw = (cfg.get("host") or "").strip().rstrip("/")
     out: List[str] = []
@@ -452,10 +477,6 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     if pref:
         add(pref)
 
-    # HTTPS DSM first — http:5000 often accepts then stalls on SS APIs.
-    if cfg.get("try_loopback"):
-        add("https://127.0.0.1:5001")
-
     http_stall: Optional[str] = None
     if raw.startswith("http://") and ":5000" in raw:
         # Prefer HTTPS twin before the stall-prone HTTP URL itself.
@@ -470,8 +491,9 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     else:
         add(raw)
 
-    # HTTP loopback / :5000 last (stall risk).
+    # Loopback after configured host — optional CAP-on-NAS shortcut, not first.
     if cfg.get("try_loopback"):
+        add("https://127.0.0.1:5001")
         add("http://127.0.0.1:5000")
     if http_stall:
         add(http_stall)
@@ -486,14 +508,15 @@ def _synology_attempt_timeout(
     h = (host or "").lower()
     if host and _is_loopback_host(host):
         # Connection refused is fast; hung accept needs a hard ceiling.
-        return max(0.45, min(float(timeout), 0.85))
+        return max(0.45, min(float(timeout), 0.75))
     # HTTP :5000 on DSM often accepts then stalls — never burn the full budget.
     if h.startswith("http://") and (":5000" in h or h.count(":") == 1):
         return max(0.6, min(float(timeout), 1.1))
     n = max(1, len(_synology_host_candidates(cfg)))
     if n <= 1:
         return max(1.5, float(timeout))
-    return max(1.0, min(float(timeout), 1.8))
+    # Configured LAN HTTPS gets most of the budget (desktop curl ~1s is normal).
+    return max(1.2, min(float(timeout), 2.5))
 
 
 def _is_timeout_detail(detail: str) -> bool:
@@ -502,9 +525,11 @@ def _is_timeout_detail(detail: str) -> bool:
 
 
 def _synology_ssl_ctx(host: str, cfg: Dict[str, Any]):
+    # DSM LAN certs are almost always self-signed; treat private IPs like loopback.
     use_insecure = (
         cfg.get("verify_tls") is False
         or _is_loopback_host(host)
+        or _is_private_lan_host(host)
     )
     if host.startswith("https://") and use_insecure:
         return ssl._create_unverified_context()
