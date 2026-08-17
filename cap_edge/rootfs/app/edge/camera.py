@@ -453,8 +453,9 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
 
     When try_loopback=True (CAP-local on the NAS):
       Synology hairpin to the box's own LAN IP often hangs until timeout.
-      Try loopback first (scheme/port matching the configured host), then the
-      configured LAN URL, with HTTP :5000 stall URL last.
+      Prefer http://127.0.0.1:5000 first (typically ~ms), then
+      https://127.0.0.1:5001 (~1s on healthy DSM), then the configured LAN URL,
+      with LAN HTTP :5000 stall URL last.
 
     When try_loopback=False (Edge on a Pi / remote LAN client):
       Prefer the configured LAN host (HTTPS twin before HTTP :5000). No loopback.
@@ -476,9 +477,6 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
 
     primary: List[str] = []
     http_stall: Optional[str] = None
-    # Loopback twin(s) matching configured scheme/port, then the other common port.
-    lb_primary: Optional[str] = None
-    lb_alt: Optional[str] = None
 
     if raw.startswith("http://") and ":5000" in raw:
         # Prefer HTTPS twin before the stall-prone HTTP URL itself (LAN path).
@@ -486,31 +484,24 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
             raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1)
         )
         http_stall = raw
-        lb_primary = "http://127.0.0.1:5000"
-        lb_alt = "https://127.0.0.1:5001"
     elif raw.startswith("http://") and ":5001" in raw:
         primary.append(raw.replace("http://", "https://", 1))
         primary.append(raw)
-        lb_primary = "https://127.0.0.1:5001"
-        lb_alt = "http://127.0.0.1:5000"
     elif raw.startswith("https://") and ":5001" in raw:
         primary.append(raw)
         http_stall = raw.replace("https://", "http://", 1).replace(":5001", ":5000", 1)
-        lb_primary = "https://127.0.0.1:5001"
-        lb_alt = "http://127.0.0.1:5000"
     else:
         primary.append(raw)
-        lb_primary = "https://127.0.0.1:5001"
-        lb_alt = "http://127.0.0.1:5000"
 
     if try_lb:
-        # Warm path only if we already won on loopback (LAN preferred can hairpin).
+        # CAP-on-NAS: HTTP loopback is the fast path; HTTPS loopback needs ~1s+.
+        # Do not let a warm HTTPS preferred leapfrog HTTP :5000.
+        if pref and pref.rstrip("/").lower() == "http://127.0.0.1:5000":
+            add(pref)
+        add("http://127.0.0.1:5000")
+        add("https://127.0.0.1:5001")
         if pref and _is_loopback_host(pref):
             add(pref)
-        if lb_primary:
-            add(lb_primary)
-        if lb_alt:
-            add(lb_alt)
         if pref and not _is_loopback_host(pref):
             add(pref)
         for h in primary:
@@ -534,8 +525,11 @@ def _synology_attempt_timeout(
     """Per-host timeout: fail fast on loopback / multi-candidate / stall-prone HTTP."""
     h = (host or "").lower()
     if host and _is_loopback_host(host):
-        # Connection refused is fast; hung accept needs a hard ceiling.
-        return max(0.45, min(float(timeout), 0.75))
+        # HTTP loopback is typically ~ms; keep a modest ceiling if it stalls.
+        if h.startswith("http://"):
+            return max(0.6, min(float(timeout), 1.1))
+        # HTTPS DSM login on loopback is often ~1.0–1.1s; 0.75s falsely timed out.
+        return max(1.5, min(float(timeout), 2.25))
     # HTTP :5000 on DSM often accepts then stalls — never burn the full budget.
     if h.startswith("http://") and (":5000" in h or h.count(":") == 1):
         return max(0.6, min(float(timeout), 1.1))
@@ -544,7 +538,6 @@ def _synology_attempt_timeout(
         return max(1.5, float(timeout))
     # Configured LAN HTTPS gets most of the budget (desktop curl ~1s is normal).
     return max(1.2, min(float(timeout), 2.5))
-
 
 def _is_timeout_detail(detail: str) -> bool:
     d = (detail or "").lower()
@@ -680,12 +673,31 @@ def list_synology_cameras(
             "ok": True,
             "detail": ",".join(candidates),
             "try_loopback": bool(cfg.get("try_loopback")),
+            "runId": "post-fix",
         }
     )
     # #endregion
+    def _ensure_timeout_attempt(reason: str, host: str = "(none)") -> None:
+        """UI must always get attempts[] on timeout — even if deadline hit pre-login."""
+        if attempts:
+            return
+        row = {
+            "host": host,
+            "phase": "deadline",
+            "ms": 0,
+            "ok": False,
+            "detail": reason,
+        }
+        attempts.append(row)
+        _ss_debug_attempt(row)
+
     for host in candidates:
         if time.time() >= deadline:
             last_err = "timed out"
+            _ensure_timeout_attempt(
+                f"timed out before attempt; candidates={','.join(candidates)}",
+                host=host,
+            )
             break
         trial = dict(cfg)
         trial["host"] = host
@@ -703,6 +715,8 @@ def list_synology_cameras(
                 "ms": login_ms,
                 "ok": bool(sid),
                 "detail": login_err,
+                "attempt_to": round(float(attempt_to), 3),
+                "runId": "post-fix",
             }
             attempts.append(login_row)
             _ss_debug_attempt(login_row)
@@ -717,6 +731,10 @@ def list_synology_cameras(
             for ver in (9, 1):
                 if time.time() >= deadline:
                     last_err = "timed out"
+                    _ensure_timeout_attempt(
+                        f"timed out before list_v{ver}",
+                        host=host,
+                    )
                     break
                 list_url = (
                     f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
@@ -823,6 +841,10 @@ def list_synology_cameras(
             _ss_debug_attempt(fail_row)
             continue
     if _is_timeout_detail(last_err):
+        _ensure_timeout_attempt(
+            f"timed out; candidates={','.join(candidates)}",
+            host=candidates[0] if candidates else "(none)",
+        )
         return [], "timed out", attempts
     return [], last_err, attempts
 
