@@ -1,6 +1,6 @@
 # CAP Edge — Home Assistant OS Supervisor add-on
 name: CAP Edge
-version: "0.7.98"
+version: "0.7.99"
 slug: cap_edge
 description: >
   CAP site Edge agent for Home Assistant OS. Phones home to CAP Cloud, serves

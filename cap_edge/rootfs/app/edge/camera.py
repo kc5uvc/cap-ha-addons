@@ -451,14 +451,13 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
     """
     Hosts to try. Keep this short — long candidate lists made List cameras ~20s.
 
-    Order (important for CAP-on-NAS):
-      1) remembered winner
-      2) configured host (HTTPS :5001 twin before HTTP :5000)
-      3) loopback HTTPS / HTTP (optional) — DSM sometimes stalls on 127.0.0.1
-      4) HTTP :5000 stall URL last
+    When try_loopback=True (CAP-local on the NAS):
+      Synology hairpin to the box's own LAN IP often hangs until timeout.
+      Try loopback first (scheme/port matching the configured host), then the
+      configured LAN URL, with HTTP :5000 stall URL last.
 
-    Trying loopback *before* the configured LAN URL burned the wall-clock
-    budget when 127.0.0.1:5001 accepted then returned 0 bytes.
+    When try_loopback=False (Edge on a Pi / remote LAN client):
+      Prefer the configured LAN host (HTTPS twin before HTTP :5000). No loopback.
     """
     raw = (cfg.get("host") or "").strip().rstrip("/")
     out: List[str] = []
@@ -472,31 +471,59 @@ def _synology_host_candidates(cfg: Dict[str, Any]) -> List[str]:
         if h not in out:
             out.append(h)
 
-    # Remembered winner first (warm path).
+    try_lb = bool(cfg.get("try_loopback"))
     pref = _ss_preferred_host(cfg)
-    if pref:
-        add(pref)
 
+    primary: List[str] = []
     http_stall: Optional[str] = None
-    if raw.startswith("http://") and ":5000" in raw:
-        # Prefer HTTPS twin before the stall-prone HTTP URL itself.
-        add(raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1))
-        http_stall = raw
-    elif raw.startswith("http://") and ":5001" in raw:
-        add(raw.replace("http://", "https://", 1))
-        add(raw)
-    elif raw.startswith("https://") and ":5001" in raw:
-        add(raw)
-        http_stall = raw.replace("https://", "http://", 1).replace(":5001", ":5000", 1)
-    else:
-        add(raw)
+    # Loopback twin(s) matching configured scheme/port, then the other common port.
+    lb_primary: Optional[str] = None
+    lb_alt: Optional[str] = None
 
-    # Loopback after configured host — optional CAP-on-NAS shortcut, not first.
-    if cfg.get("try_loopback"):
-        add("https://127.0.0.1:5001")
-        add("http://127.0.0.1:5000")
-    if http_stall:
-        add(http_stall)
+    if raw.startswith("http://") and ":5000" in raw:
+        # Prefer HTTPS twin before the stall-prone HTTP URL itself (LAN path).
+        primary.append(
+            raw.replace("http://", "https://", 1).replace(":5000", ":5001", 1)
+        )
+        http_stall = raw
+        lb_primary = "http://127.0.0.1:5000"
+        lb_alt = "https://127.0.0.1:5001"
+    elif raw.startswith("http://") and ":5001" in raw:
+        primary.append(raw.replace("http://", "https://", 1))
+        primary.append(raw)
+        lb_primary = "https://127.0.0.1:5001"
+        lb_alt = "http://127.0.0.1:5000"
+    elif raw.startswith("https://") and ":5001" in raw:
+        primary.append(raw)
+        http_stall = raw.replace("https://", "http://", 1).replace(":5001", ":5000", 1)
+        lb_primary = "https://127.0.0.1:5001"
+        lb_alt = "http://127.0.0.1:5000"
+    else:
+        primary.append(raw)
+        lb_primary = "https://127.0.0.1:5001"
+        lb_alt = "http://127.0.0.1:5000"
+
+    if try_lb:
+        # Warm path only if we already won on loopback (LAN preferred can hairpin).
+        if pref and _is_loopback_host(pref):
+            add(pref)
+        if lb_primary:
+            add(lb_primary)
+        if lb_alt:
+            add(lb_alt)
+        if pref and not _is_loopback_host(pref):
+            add(pref)
+        for h in primary:
+            add(h)
+        if http_stall:
+            add(http_stall)
+    else:
+        if pref:
+            add(pref)
+        for h in primary:
+            add(h)
+        if http_stall:
+            add(http_stall)
 
     return out
 
@@ -592,21 +619,71 @@ def _synology_fetch_liveview_map(
     return {}
 
 
+def _ss_debug_attempt(entry: Dict[str, Any]) -> None:
+    """Best-effort NDJSON for cloud-agent unit runs; never raises."""
+    # #region agent log
+    try:
+        import os
+
+        path = os.path.expanduser("/opt/cursor/logs/debug.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "location": "edge/camera.py:list_synology_cameras",
+                        "message": "ss_host_attempt",
+                        "data": entry,
+                        "timestamp": int(time.time() * 1000),
+                        "hypothesisId": "A",
+                    },
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+    # #endregion
+    try:
+        print(
+            f"[ss-list] host={entry.get('host')} phase={entry.get('phase')} "
+            f"ms={entry.get('ms')} ok={entry.get('ok')} detail={entry.get('detail')}",
+            flush=True,
+        )
+    except Exception:
+        pass
+
+
 def list_synology_cameras(
     cfg: Dict[str, Any],
     *,
     timeout: float = 4.0,
     resolve_liveview: bool = False,
-) -> Tuple[List[Dict[str, Any]], str]:
+) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """
     List Surveillance Station cameras.
-    Returns ([{camera_id, name, has_liveview?}, ...], detail).
+    Returns ([{camera_id, name, has_liveview?}, ...], detail, attempts).
+    attempts entries: {host, phase, ms, ok, detail} for UI/diagnostics.
     resolve_liveview defaults False (list stays snappy); Save resolves RTSP.
     Soft wall-clock budget so multi-host stalls cannot run ~10–20s.
     """
     last_err = "missing_ss_host"
+    attempts: List[Dict[str, Any]] = []
     deadline = time.time() + max(2.5, min(float(timeout) + 1.5, 6.0))
-    for host in _synology_host_candidates(cfg):
+    candidates = _synology_host_candidates(cfg)
+    # #region agent log
+    _ss_debug_attempt(
+        {
+            "host": "(order)",
+            "phase": "candidates",
+            "ms": 0,
+            "ok": True,
+            "detail": ",".join(candidates),
+            "try_loopback": bool(cfg.get("try_loopback")),
+        }
+    )
+    # #endregion
+    for host in candidates:
         if time.time() >= deadline:
             last_err = "timed out"
             break
@@ -617,9 +694,20 @@ def list_synology_cameras(
         remain = max(0.4, deadline - time.time())
         attempt_to = min(attempt_to, remain)
         try:
+            t_login = time.time()
             sid, login_err = _synology_login(host, trial, timeout=attempt_to)
+            login_ms = int((time.time() - t_login) * 1000)
+            login_row = {
+                "host": host,
+                "phase": "login",
+                "ms": login_ms,
+                "ok": bool(sid),
+                "detail": login_err,
+            }
+            attempts.append(login_row)
+            _ss_debug_attempt(login_row)
             if login_err == "ss_login_failed":
-                return [], "ss_login_failed"
+                return [], "ss_login_failed", attempts
             if not sid:
                 last_err = login_err
                 continue
@@ -635,17 +723,38 @@ def list_synology_cameras(
                     f"&version={ver}&method=List&_sid={quote(str(sid))}"
                 )
                 try:
+                    t_list = time.time()
                     with urllib.request.urlopen(
                         list_url, timeout=attempt_to, context=ctx
                     ) as resp:
                         payload = json.loads(
                             resp.read().decode("utf-8", errors="replace")
                         )
+                    list_ms = int((time.time() - t_list) * 1000)
                 except Exception as e:
+                    list_ms = int((time.time() - t_list) * 1000)
                     last_err = str(e)[:120]
+                    list_row = {
+                        "host": host,
+                        "phase": f"list_v{ver}",
+                        "ms": list_ms,
+                        "ok": False,
+                        "detail": last_err,
+                    }
+                    attempts.append(list_row)
+                    _ss_debug_attempt(list_row)
                     continue
                 if not payload.get("success"):
                     last_err = f"ss_list_failed_v{ver}"
+                    list_row = {
+                        "host": host,
+                        "phase": f"list_v{ver}",
+                        "ms": list_ms,
+                        "ok": False,
+                        "detail": last_err,
+                    }
+                    attempts.append(list_row)
+                    _ss_debug_attempt(list_row)
                     continue
                 data = (
                     payload.get("data") if isinstance(payload.get("data"), dict) else {}
@@ -653,6 +762,15 @@ def list_synology_cameras(
                 raw_cams = data.get("cameras") if isinstance(data, dict) else None
                 if not isinstance(raw_cams, list):
                     last_err = "ss_list_bad_shape"
+                    list_row = {
+                        "host": host,
+                        "phase": f"list_v{ver}",
+                        "ms": list_ms,
+                        "ok": False,
+                        "detail": last_err,
+                    }
+                    attempts.append(list_row)
+                    _ss_debug_attempt(list_row)
                     continue
                 for cam in raw_cams:
                     if not isinstance(cam, dict):
@@ -666,6 +784,16 @@ def list_synology_cameras(
                     )
                     cameras.append({"camera_id": cid, "name": name})
                 list_ok = True
+                list_row = {
+                    "host": host,
+                    "phase": f"list_v{ver}",
+                    "ms": list_ms,
+                    "ok": True,
+                    "detail": "ok",
+                    "count": len(cameras),
+                }
+                attempts.append(list_row)
+                _ss_debug_attempt(list_row)
                 break
             if list_ok and resolve_liveview and cameras:
                 paths = _synology_fetch_liveview_map(
@@ -679,15 +807,24 @@ def list_synology_cameras(
                     c["has_liveview"] = str(c["camera_id"]) in paths
             if list_ok:
                 _ss_remember_host(cfg, host)
-                return cameras, "ok"
+                return cameras, "ok", attempts
             # Stale SID → drop and try next host / fresh login
             _ss_cache_invalidate(host, trial)
         except Exception as e:
             last_err = str(e)[:160]
+            fail_row = {
+                "host": host,
+                "phase": "exception",
+                "ms": 0,
+                "ok": False,
+                "detail": last_err,
+            }
+            attempts.append(fail_row)
+            _ss_debug_attempt(fail_row)
             continue
     if _is_timeout_detail(last_err):
-        return [], "timed out"
-    return [], last_err
+        return [], "timed out", attempts
+    return [], last_err, attempts
 
 
 def resolve_synology_liveview(

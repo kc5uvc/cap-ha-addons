@@ -1005,11 +1005,17 @@ def start_server(
                 from edge.camera import list_synology_cameras
 
                 cfg = dict(data or {})
-                cams, detail = list_synology_cameras(cfg, timeout=8.0)
+                cams, detail, attempts = list_synology_cameras(cfg, timeout=8.0)
                 if detail != "ok":
-                    self._send(502, {"error": detail, "cameras": []})
+                    self._send(
+                        502,
+                        {"error": detail, "cameras": [], "attempts": attempts},
+                    )
                     return
-                self._send(200, {"cameras": cams, "count": len(cams)})
+                self._send(
+                    200,
+                    {"cameras": cams, "count": len(cams), "attempts": attempts},
+                )
                 return
 
             if path.startswith("/api/doors/") and path.endswith("/usercode_sync"):
