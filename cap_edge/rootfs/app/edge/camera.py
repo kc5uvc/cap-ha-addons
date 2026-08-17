@@ -387,7 +387,11 @@ def _ss_preferred_host(cfg: Dict[str, Any]) -> Optional[str]:
 def _synology_login(
     host: str, cfg: Dict[str, Any], *, timeout: float, use_cache: bool = True
 ) -> Tuple[Optional[str], str]:
-    """Returns (sid, detail). Reuses cached SID when possible; Auth v6 then v3."""
+    """Returns (sid, detail). Reuses cached SID when possible; Auth v6 then v3.
+
+    On urllib timeout, falls back to curl (same URL) when curl exists on the box —
+    CAP-on-NAS Python SSL/urllib has been observed to hang while desktop curl works.
+    """
     user = (cfg.get("username") or "").strip()
     password = cfg.get("password") or ""
     if not user:
@@ -397,6 +401,7 @@ def _synology_login(
         if cached:
             return cached, "ok_cached"
     ctx = _synology_ssl_ctx(host, cfg)
+    insecure = ctx is not None
     last_err = "ss_login_failed"
     sid_key = _ss_sid_key(host, cfg)
     with _SS_LOCK:
@@ -413,11 +418,15 @@ def _synology_login(
             f"&account={quote(user)}&passwd={quote(str(password))}"
             f"&session=SurveillanceStation&format=sid"
         )
-        try:
-            with urllib.request.urlopen(login_url, timeout=timeout, context=ctx) as resp:
-                login = json.loads(resp.read().decode("utf-8", errors="replace"))
-        except Exception as e:
-            last_err = str(e)[:120]
+        login, transport = _synology_get_json(
+            login_url,
+            timeout=timeout,
+            context=ctx,
+            insecure=insecure,
+            allow_curl=True,
+        )
+        if login is None:
+            last_err = transport or "ss_login_failed"
             continue
         if not login.get("success"):
             last_err = "ss_login_failed"
@@ -430,7 +439,7 @@ def _synology_login(
             continue
         if use_cache:
             _ss_cache_put_sid(host, cfg, str(sid), auth_ver=ver)
-        return str(sid), "ok"
+        return str(sid), ("ok_curl" if transport == "ok_curl" else "ok")
     return None, last_err
 
 
@@ -612,6 +621,114 @@ def _synology_fetch_liveview_map(
     return {}
 
 
+def _curl_bin() -> Optional[str]:
+    """Return path to curl if present (Synology NAS often has it; urllib may hang)."""
+    try:
+        import shutil
+
+        return shutil.which("curl")
+    except Exception:
+        return None
+
+
+def _synology_curl_get_json(
+    url: str, *, timeout: float, insecure: bool
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    GET JSON via curl subprocess. Used when urllib times out talking to DSM.
+    Never logs the URL (may contain passwd=).
+    """
+    curl = _curl_bin()
+    if not curl:
+        return None, "curl_missing"
+    to = max(0.5, float(timeout))
+    cmd = [
+        curl,
+        "-sS",
+        "-g",
+        "-m",
+        f"{to:.2f}",
+        "--connect-timeout",
+        f"{min(to, 2.0):.2f}",
+        "-H",
+        "Accept: application/json",
+    ]
+    if insecure:
+        cmd.append("-k")
+    cmd.append(url)
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=max(1.0, to + 1.0),
+            check=False,
+        )
+    except FileNotFoundError:
+        return None, "curl_missing"
+    except subprocess.TimeoutExpired:
+        return None, "curl_timeout"
+    except Exception as e:
+        return None, str(e)[:120]
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()[:100]
+        low = err.lower()
+        if "timed out" in low or "timeout" in low:
+            return None, "curl_timeout"
+        return None, (err or f"curl_exit_{proc.returncode}")[:120]
+    raw = (proc.stdout or b"").decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return None, "curl_bad_json"
+    if not isinstance(payload, dict):
+        return None, "curl_bad_shape"
+    return payload, "ok_curl"
+
+
+def _synology_get_json(
+    url: str,
+    *,
+    timeout: float,
+    context=None,
+    insecure: bool = False,
+    allow_curl: bool = True,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    GET JSON via urllib; on timeout, fall back to curl when available.
+    Returns (payload_or_None, detail). detail is ok / ok_curl / error string.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=timeout, context=context) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return None, "bad_json_shape"
+        return payload, "ok"
+    except Exception as e:
+        err = str(e)[:120]
+        is_to = _is_timeout_detail(err) or type(e).__name__ in (
+            "TimeoutError",
+            "timeout",
+        )
+        if not allow_curl or not is_to:
+            return None, err
+        # #region agent log
+        _ss_debug_attempt(
+            {
+                "host": url.split("/webapi", 1)[0] if "/webapi" in url else "(curl)",
+                "phase": "curl_fallback",
+                "ms": 0,
+                "ok": False,
+                "detail": "urllib_timeout_trying_curl",
+                "transport": "curl",
+                "hypothesisId": "B",
+                "runId": "post-fix",
+            }
+        )
+        # #endregion
+        return _synology_curl_get_json(url, timeout=timeout, insecure=insecure)
+
+
 def _ss_debug_attempt(entry: Dict[str, Any]) -> None:
     """Best-effort NDJSON for cloud-agent unit runs; never raises."""
     # #region agent log
@@ -620,6 +737,9 @@ def _ss_debug_attempt(entry: Dict[str, Any]) -> None:
 
         path = os.path.expanduser("/opt/cursor/logs/debug.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        hyp = entry.get("hypothesisId") or (
+            "B" if entry.get("transport") == "curl" else "A"
+        )
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(
                 json.dumps(
@@ -628,7 +748,7 @@ def _ss_debug_attempt(entry: Dict[str, Any]) -> None:
                         "message": "ss_host_attempt",
                         "data": entry,
                         "timestamp": int(time.time() * 1000),
-                        "hypothesisId": "A",
+                        "hypothesisId": hyp,
                     },
                     separators=(",", ":"),
                 )
@@ -662,7 +782,7 @@ def list_synology_cameras(
     """
     last_err = "missing_ss_host"
     attempts: List[Dict[str, Any]] = []
-    deadline = time.time() + max(2.5, min(float(timeout) + 1.5, 6.0))
+    deadline = time.time() + max(2.5, min(float(timeout) + 1.5, 10.0))
     candidates = _synology_host_candidates(cfg)
     # #region agent log
     _ss_debug_attempt(
@@ -716,6 +836,12 @@ def list_synology_cameras(
                 "ok": bool(sid),
                 "detail": login_err,
                 "attempt_to": round(float(attempt_to), 3),
+                "transport": (
+                    "curl"
+                    if login_err == "ok_curl"
+                    else ("urllib" if sid else "urllib_or_curl")
+                ),
+                "hypothesisId": "B" if login_err == "ok_curl" else "A",
                 "runId": "post-fix",
             }
             attempts.append(login_row)
@@ -740,24 +866,27 @@ def list_synology_cameras(
                     f"{host}/webapi/entry.cgi?api=SYNO.SurveillanceStation.Camera"
                     f"&version={ver}&method=List&_sid={quote(str(sid))}"
                 )
-                try:
-                    t_list = time.time()
-                    with urllib.request.urlopen(
-                        list_url, timeout=attempt_to, context=ctx
-                    ) as resp:
-                        payload = json.loads(
-                            resp.read().decode("utf-8", errors="replace")
-                        )
-                    list_ms = int((time.time() - t_list) * 1000)
-                except Exception as e:
-                    list_ms = int((time.time() - t_list) * 1000)
-                    last_err = str(e)[:120]
+                t_list = time.time()
+                payload, list_transport = _synology_get_json(
+                    list_url,
+                    timeout=attempt_to,
+                    context=ctx,
+                    insecure=ctx is not None,
+                    allow_curl=True,
+                )
+                list_ms = int((time.time() - t_list) * 1000)
+                if payload is None:
+                    last_err = list_transport or "ss_list_failed"
                     list_row = {
                         "host": host,
                         "phase": f"list_v{ver}",
                         "ms": list_ms,
                         "ok": False,
                         "detail": last_err,
+                        "transport": (
+                            "curl" if "curl" in (list_transport or "") else "urllib"
+                        ),
+                        "hypothesisId": "B",
                     }
                     attempts.append(list_row)
                     _ss_debug_attempt(list_row)
@@ -807,8 +936,10 @@ def list_synology_cameras(
                     "phase": f"list_v{ver}",
                     "ms": list_ms,
                     "ok": True,
-                    "detail": "ok",
+                    "detail": "ok" if list_transport == "ok" else list_transport,
                     "count": len(cameras),
+                    "transport": "curl" if list_transport == "ok_curl" else "urllib",
+                    "hypothesisId": "B" if list_transport == "ok_curl" else "A",
                 }
                 attempts.append(list_row)
                 _ss_debug_attempt(list_row)
