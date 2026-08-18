@@ -4,31 +4,40 @@ Local-first CAP Edge agent for **Home Assistant OS**. Same agent as the Raspberr
 
 ## Install (HAOS)
 
-### Recommended: Synology git branch (`ha-addons`)
+### Recommended: public GitHub add-ons repo
 
-Supervisor can track Edge updates from a dedicated branch whose **root** is this
-`addons/` folder (`repository.yaml` + `cap_edge/`).
+Supervisor tracks Edge updates from a **public** add-ons-only repository
+([`kc5uvc/cap-ha-addons`](https://github.com/kc5uvc/cap-ha-addons)).
 
-1. From the CAP repo (after Edge bumps):
+1. From the private CAP repo (after Edge bumps):
 
 ```bash
 python scripts/sync_ha_addon_edge.py
-python scripts/publish_ha_addons_branch.py
-git push origin ha-addons --force
+python scripts/publish_ha_addons_branch.py --push-public
 ```
 
 2. In HA: **Settings → Add-ons → Add-on store → ⋮ → Repositories** → add:
 
 ```text
-http://<synology-host>/git/access-control#ha-addons
+https://github.com/kc5uvc/cap-ha-addons
 ```
 
-Use your NAS HTTP git URL (Synology Git Server). The `#ha-addons` suffix selects
-the branch. Then install **CAP Edge** from the store.
+Then install **CAP Edge** from the store.
 
 3. Later updates: refresh the store (**Check for updates**) → **Update** on CAP Edge.
    Remove any leftover **local** `/addons/cap_edge` folder so it does not keep you
-   on an old version (e.g. stuck on 0.7.60).
+   on an old version.
+
+### Fallback: Synology git branch (`ha-addons`)
+
+Supervisor can also track:
+
+```text
+http://<synology-host>/git/access-control#ha-addons
+```
+
+Publish with `python scripts/publish_ha_addons_branch.py` then
+`git push origin ha-addons --force` (and Synology if dual-pushing).
 
 ### Lab copy (optional)
 
