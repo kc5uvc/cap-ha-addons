@@ -812,6 +812,31 @@ def main() -> int:
             log=lambda m: print(m, flush=True),
         )
 
+        def _urgent_lock_flush():
+            token = state.get("edge_token")
+
+            def _run():
+                try:
+                    if not token:
+                        return
+                    n = flush_events(
+                        state.events,
+                        args.api_base,
+                        token,
+                        ssl_context=ssl_context,
+                    )
+                    if n:
+                        print(f"[events] urgent uplink {n} (lock)", flush=True)
+                except Exception as e:
+                    print(
+                        f"[events] urgent lock uplink failed: {e}",
+                        file=sys.stderr,
+                    )
+
+            threading.Thread(target=_run, daemon=True).start()
+
+        lock_telemetry.urgent_flush = _urgent_lock_flush
+
         def _on_ha_event(et: str, data: dict):
             try:
                 lock_telemetry.handle_ha_event(et, data)
