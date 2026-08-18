@@ -24,6 +24,8 @@ jobs:
           TOKEN: ${{ secrets.CAP_HA_ADDONS_TOKEN }}
         run: |
           set -euo pipefail
+          # Secrets often pick up a trailing newline from paste — strip it.
+          TOKEN="$(printf '%s' "${TOKEN}" | tr -d '\r\n')"
           if [ -z "${TOKEN}" ]; then
             echo "Missing secret CAP_HA_ADDONS_TOKEN on cloud-access-pro"
             exit 1
