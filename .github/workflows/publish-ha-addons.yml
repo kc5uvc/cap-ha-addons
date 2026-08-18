@@ -18,6 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Push to public cap-ha-addons (main)
         env:
@@ -30,6 +31,8 @@ jobs:
             echo "Missing secret CAP_HA_ADDONS_TOKEN on cloud-access-pro"
             exit 1
           fi
+          # Do not let checkout's GITHUB_TOKEN override the PAT on github.com.
+          git config --global --unset-all http.https://github.com/.extraheader || true
           rm -rf .github
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "cap-ha-addons-publisher"
@@ -39,7 +42,7 @@ jobs:
           fi
           VER=$(grep -E '^version:' cap_edge/config.yaml | head -1 || true)
           echo "Publishing ${VER} → kc5uvc/cap-ha-addons main"
-          git remote add public "https://x-access-token:${TOKEN}@github.com/kc5uvc/cap-ha-addons.git" || \
-            git remote set-url public "https://x-access-token:${TOKEN}@github.com/kc5uvc/cap-ha-addons.git"
+          git remote remove public 2>/dev/null || true
+          git remote add public "https://x-access-token:${TOKEN}@github.com/kc5uvc/cap-ha-addons.git"
           git push public HEAD:main --force
           echo "Done. In HA: Add-on store → Check for updates → Update CAP Edge."
