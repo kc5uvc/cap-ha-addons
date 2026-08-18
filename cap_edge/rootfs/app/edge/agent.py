@@ -1381,6 +1381,37 @@ def main() -> int:
             )
         except Exception:
             pass
+        # Compact CRM counts for Admin Hardware banner (cloud also counts DB-side).
+        try:
+            def _cnt(sql: str) -> int:
+                try:
+                    row = state.conn.execute(sql).fetchone()
+                    if row is None:
+                        return 0
+                    return int(row[0] if not hasattr(row, "keys") else list(row)[0])
+                except Exception:
+                    return 0
+
+            body["stats"] = {
+                "window_s": 30,
+                "counts": {
+                    "doors": _cnt(
+                        "SELECT COUNT(*) FROM doors "
+                        "WHERE status_flag IS NULL OR status_flag != 'deleted'"
+                    ),
+                    "users": _cnt(
+                        "SELECT COUNT(*) FROM users "
+                        "WHERE status_flag IS NULL OR status_flag != 'deleted'"
+                    ),
+                    "schedules": _cnt(
+                        "SELECT COUNT(*) FROM schedules "
+                        "WHERE status_flag IS NULL OR status_flag != 'deleted'"
+                    ),
+                    "groups": _cnt("SELECT COUNT(*) FROM access_groups"),
+                },
+            }
+        except Exception:
+            pass
         if base:
             body["reported_base_url"] = base
         applied = state.get("applied_replica_revision")

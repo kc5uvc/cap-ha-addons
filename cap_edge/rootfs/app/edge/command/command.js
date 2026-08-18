@@ -80,6 +80,7 @@
     popSyncPinsBtn: document.getElementById("popSyncPinsBtn"),
     popAuditPinsBtn: document.getElementById("popAuditPinsBtn"),
     popRepairPinsBtn: document.getElementById("popRepairPinsBtn"),
+    popPinsHint: document.getElementById("popPinsHint"),
     popDenyAll: document.getElementById("popDenyAll"),
     popCamera: document.getElementById("popCamera"),
     popFraudCompare: document.getElementById("popFraudCompare"),
@@ -1548,15 +1549,15 @@
       !cover && !lock && st.door_stuck ? `<span class="badge red">Stuck</span>` : "",
       lock && st.lock_jammed ? `<span class="badge red">Jammed</span>` : "",
       st.deny_all ? `<span class="badge red">Deny all</span>` : "",
-      lock && st.usercode_sync_stale ? `<span class="badge yellow">PIN sync</span>` : "",
+      lock && st.usercode_sync_stale ? `<span class="badge yellow">PINs stale</span>` : "",
       (() => {
         if (!lock) return "";
         const a = st.usercode_audit;
         if (!a || a.audited_at == null) return "";
-        if (a.error) return `<span class="badge yellow">Audit err</span>`;
-        if (a.ok) return `<span class="badge ha">Audit 100%</span>`;
+        if (a.error) return `<span class="badge yellow">Slots err</span>`;
+        if (a.ok) return `<span class="badge ha">Slots 100%</span>`;
         const pct = Math.round(Number(a.match_pct) || 0);
-        return `<span class="badge yellow">Audit ${pct}%</span>`;
+        return `<span class="badge yellow">Slots ${pct}%</span>`;
       })(),
       summary.badge === "unknown" ? `<span class="badge red">Unknown tag</span>` : "",
       summary.badge === "denied" ? `<span class="badge yellow">Denied</span>` : "",
@@ -1946,12 +1947,12 @@
         if (st.usercode_sync_stale) {
           els.popSyncPinsBtn.textContent =
             missing > 0
-              ? `Sync PINs (${missing} need re-enter in Admin)`
-              : "Sync PINs to lock (stale)";
+              ? `Push PINs (${missing} need re-enter in Admin)`
+              : "Push PINs to lock (stale)";
         } else if (desired || synced) {
-          els.popSyncPinsBtn.textContent = `Sync PINs to lock (${synced}/${desired || synced})`;
+          els.popSyncPinsBtn.textContent = `Push PINs to lock (${synced}/${desired || synced})`;
         } else {
-          els.popSyncPinsBtn.textContent = "Sync PINs to lock";
+          els.popSyncPinsBtn.textContent = "Push PINs to lock";
         }
       } else {
         els.popSyncPinsBtn.classList.add("hidden");
@@ -1963,10 +1964,10 @@
         const a = st.usercode_audit || {};
         if (a.audited_at != null && !a.error) {
           els.popAuditPinsBtn.textContent = a.ok
-            ? "Audit lock slots (100%)"
-            : `Audit lock slots (${Math.round(Number(a.match_pct) || 0)}%)`;
+            ? "Check lock slots (100%)"
+            : `Check lock slots (${Math.round(Number(a.match_pct) || 0)}%)`;
         } else {
-          els.popAuditPinsBtn.textContent = "Audit lock slots";
+          els.popAuditPinsBtn.textContent = "Check lock slots";
         }
       } else {
         els.popAuditPinsBtn.classList.add("hidden");
@@ -1982,9 +1983,17 @@
         !a.error;
       if (showRepair) {
         els.popRepairPinsBtn.classList.remove("hidden");
+        els.popRepairPinsBtn.textContent = "Force rewrite CAP slots";
       } else if (els.popRepairPinsBtn) {
         els.popRepairPinsBtn.classList.add("hidden");
       }
+    }
+    if (els.popPinsHint) {
+      const showHint =
+        lock &&
+        canInteract() &&
+        !(els.popSyncPinsBtn && els.popSyncPinsBtn.classList.contains("hidden"));
+      els.popPinsHint.classList.toggle("hidden", !showHint);
     }
     if (els.popDenyAll) {
       els.popDenyAll.checked = !!st.deny_all;
@@ -3062,14 +3071,14 @@
     els.popSyncPinsBtn.addEventListener("click", async () => {
       if (!state.popDoorId) return;
       if (!canInteract()) {
-        alert("You do not have permission to sync PINs.");
+        alert("You do not have permission to push PINs.");
         return;
       }
       const doorId = state.popDoorId;
       const door = state.doors.get(doorId);
       if (!door || !isLockDoor(door)) return;
       try {
-        setConn("warn", "Syncing PINs…");
+        setConn("warn", "Pushing PINs…");
         els.popSyncPinsBtn.disabled = true;
         const data = await api(
           `/api/doors/${encodeURIComponent(doorId)}/usercode_sync`,
@@ -3093,12 +3102,12 @@
         setConn("ok", "Live");
         alert(
           parts.length
-            ? `PIN sync: ${parts.join(", ")}`
-            : "PIN sync finished (nothing to change)."
+            ? `Push PINs: ${parts.join(", ")}`
+            : "Push finished (nothing to change)."
         );
       } catch (e) {
         setConn("bad", "Error");
-        alert(e.message || "PIN sync failed");
+        alert(e.message || "Push PINs failed");
       } finally {
         els.popSyncPinsBtn.disabled = false;
       }
@@ -3108,7 +3117,7 @@
   async function runUsercodeAudit(doorId, { repair }) {
     const door = state.doors.get(doorId);
     if (!door || !isLockDoor(door)) return;
-    const label = repair ? "Reprogramming…" : "Auditing…";
+    const label = repair ? "Force rewriting…" : "Checking slots…";
     setConn("warn", label);
     if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = true;
     if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = true;
@@ -3130,9 +3139,9 @@
         parts.push(String(a.error).slice(0, 160));
         if (a.note) parts.push(String(a.note).slice(0, 120));
       } else if (a.ok) {
-        parts.push(`Audit 100% (${Number(a.matched || 0)}/${Number(a.desired || 0)})`);
+        parts.push(`Slots match 100% (${Number(a.matched || 0)}/${Number(a.desired || 0)})`);
       } else {
-        parts.push(`Audit ${Math.round(Number(a.match_pct) || 0)}%`);
+        parts.push(`Slots match ${Math.round(Number(a.match_pct) || 0)}%`);
         if (a.matched != null) {
           parts.push(`matched ${a.matched}/${a.desired || 0}`);
         }
@@ -3147,13 +3156,13 @@
         if (r.set) rp.push(`set ${r.set}`);
         if (r.cleared) rp.push(`cleared ${r.cleared}`);
         if (r.errors) rp.push(`errors ${r.errors}`);
-        if (rp.length) parts.push(`repair: ${rp.join(", ")}`);
+        if (rp.length) parts.push(`rewrite: ${rp.join(", ")}`);
       }
       setConn("ok", "Live");
-      alert(parts.join(" · ") || "Audit finished.");
+      alert(parts.join(" · ") || "Slot check finished.");
     } catch (e) {
       setConn("bad", "Error");
-      alert(e.message || "Lock audit failed");
+      alert(e.message || "Lock slot check failed");
     } finally {
       if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = false;
       if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = false;
@@ -3164,7 +3173,7 @@
     els.popAuditPinsBtn.addEventListener("click", async () => {
       if (!state.popDoorId) return;
       if (!canInteract()) {
-        alert("You do not have permission to audit lock slots.");
+        alert("You do not have permission to check lock slots.");
         return;
       }
       await runUsercodeAudit(state.popDoorId, { repair: false });
@@ -3175,12 +3184,13 @@
     els.popRepairPinsBtn.addEventListener("click", async () => {
       if (!state.popDoorId) return;
       if (!canInteract()) {
-        alert("You do not have permission to reprogram lock PINs.");
+        alert("You do not have permission to force-rewrite lock slots.");
         return;
       }
       if (
         !confirm(
-          "Reprogram CAP PIN slots on this lock from current rights/schedules? Slot 1 (master) is left alone. Codes are never shown."
+          "Force rewrite CAP-managed keypad slots from current rights/schedules?\n\n"
+          + "Use after Check shows a mismatch. Master / slot 1 is left alone. Codes are never shown."
         )
       ) {
         return;
