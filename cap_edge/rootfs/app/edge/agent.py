@@ -1256,6 +1256,24 @@ def main() -> int:
             ha_cfg = load_ha_config(state.data_dir)
             if ha_cfg.ready_for_api():
                 client = HaClient(ha_cfg)
+                # Prefer HA /api/config for version + installation_type (works
+                # for Container/Core as well as HAOS when the bridge is ready).
+                try:
+                    cfg_payload, cfg_status = client.request("GET", "/api/config")
+                    if (
+                        200 <= int(cfg_status or 0) < 300
+                        and isinstance(cfg_payload, dict)
+                    ):
+                        ver = str(cfg_payload.get("version") or "").strip()
+                        if ver:
+                            host_info["ha_version"] = ver[:64]
+                        itype = str(
+                            cfg_payload.get("installation_type") or ""
+                        ).strip()
+                        if itype:
+                            host_info["ha_installation_type"] = itype[:64]
+                except Exception:
+                    pass
                 covers, cstatus = client.list_cover_entities()
                 if 200 <= int(cstatus or 0) < 300 and covers:
                     host_info["ha_covers"] = covers[:150]
