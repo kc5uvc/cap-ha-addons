@@ -1019,7 +1019,8 @@ def start_server(
                 return
 
             if path.startswith("/api/doors/") and path.endswith("/usercode_sync"):
-                auth = self._require_right("command_interact")
+                # Machine edge_token (cloud board proxy) or Command session.
+                auth = self._require_ha_auth(write=True)
                 if not auth:
                     return
                 door_id = unquote(path[len("/api/doors/") : -len("/usercode_sync")])
@@ -1028,7 +1029,7 @@ def start_server(
                 return
 
             if path.startswith("/api/doors/") and path.endswith("/usercode_audit"):
-                auth = self._require_right("command_interact")
+                auth = self._require_ha_auth(write=True)
                 if not auth:
                     return
                 door_id = unquote(path[len("/api/doors/") : -len("/usercode_audit")])
