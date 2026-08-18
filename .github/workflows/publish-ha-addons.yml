@@ -1,0 +1,43 @@
+# Lives on the ha-addons branch (via subtree split) so a push to ha-addons
+# auto-publishes https://github.com/kc5uvc/cap-ha-addons.
+#
+# Requires cloud-access-pro repo secret CAP_HA_ADDONS_TOKEN.
+# Strips this .github/ tree before pushing the public store.
+name: Publish HA add-ons store
+
+on:
+  push:
+    branches: [ha-addons]
+  workflow_dispatch:
+
+jobs:
+  publish-public:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push to public cap-ha-addons (main)
+        env:
+          TOKEN: ${{ secrets.CAP_HA_ADDONS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN}" ]; then
+            echo "Missing secret CAP_HA_ADDONS_TOKEN on cloud-access-pro"
+            exit 1
+          fi
+          rm -rf .github
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "cap-ha-addons-publisher"
+            git config user.email "noreply@cloudaccesspro.net"
+            git add -A
+            git commit -m "Public store tree (strip .github)"
+          fi
+          VER=$(grep -E '^version:' cap_edge/config.yaml | head -1 || true)
+          echo "Publishing ${VER} → kc5uvc/cap-ha-addons main"
+          git remote add public "https://x-access-token:${TOKEN}@github.com/kc5uvc/cap-ha-addons.git" || \
+            git remote set-url public "https://x-access-token:${TOKEN}@github.com/kc5uvc/cap-ha-addons.git"
+          git push public HEAD:main --force
+          echo "Done. In HA: Add-on store → Check for updates → Update CAP Edge."
