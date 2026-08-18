@@ -123,14 +123,20 @@ class HaClient:
         domain: str,
         service: str,
         service_data: Optional[Dict[str, Any]] = None,
+        *,
+        return_response: bool = False,
     ) -> Tuple[Dict[str, Any], int]:
         domain = (domain or "").strip()
         service = (service or "").strip()
         if not domain or not service:
             return {"error": "domain and service required"}, 400
+        path = f"/api/services/{domain}/{service}"
+        if return_response:
+            # HA services that return data (e.g. get_lock_usercode) need this flag.
+            path += "?return_response"
         return self.request(
             "POST",
-            f"/api/services/{domain}/{service}",
+            path,
             body=service_data or {},
         )
 
@@ -504,4 +510,22 @@ class HaClient:
                 "entity_id": (entity_id or "").strip(),
                 "code_slot": int(code_slot),
             },
+        )
+
+    def get_lock_usercode(
+        self, entity_id: str, code_slot: Optional[int] = None
+    ) -> Tuple[Dict[str, Any], int]:
+        """HA zwave_js.get_lock_usercode — one slot or all (omit code_slot).
+
+        Response includes plaintext usercodes from the lock when supported.
+        Callers must fingerprint in memory and never log/display codes.
+        """
+        data: Dict[str, Any] = {"entity_id": (entity_id or "").strip()}
+        if code_slot is not None:
+            data["code_slot"] = int(code_slot)
+        return self.call_service(
+            "zwave_js",
+            "get_lock_usercode",
+            data,
+            return_response=True,
         )

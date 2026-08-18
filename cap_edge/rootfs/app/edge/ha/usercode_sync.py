@@ -387,7 +387,76 @@ def door_usercode_sync_info(
     return info
 
 
-def reconcile_door_usercodes(
+def _parse_ha_lock_usercodes(
+    body: Any, entity_id: str
+) -> Dict[int, Dict[str, Any]]:
+    """Parse zwave_js.get_lock_usercode response into slot -> {in_use, code_fp?}.
+
+    Fingerprints codes immediately; plaintext is discarded. Never logs codes.
+    """
+    entity = (entity_id or "").strip()
+    root: Any = body
+    if isinstance(body, dict):
+        if "service_response" in body:
+            root = body.get("service_response")
+        elif "response" in body and "service_response" not in body:
+            root = body.get("response")
+
+    slot_map: Any = root
+    if isinstance(root, dict) and entity and entity in root:
+        slot_map = root[entity]
+    elif isinstance(root, dict) and len(root) == 1:
+        # Single-entity response keyed by entity_id.
+        only = next(iter(root.values()))
+        if isinstance(only, dict):
+            slot_map = only
+
+    out: Dict[int, Dict[str, Any]] = {}
+    if not isinstance(slot_map, dict):
+        return out
+
+    for key, val in slot_map.items():
+        try:
+            slot = int(key)
+        except (TypeError, ValueError):
+            if isinstance(val, dict) and val.get("code_slot") is not None:
+                try:
+                    slot = int(val.get("code_slot"))
+                except (TypeError, ValueError):
+                    continue
+            else:
+                continue
+        if not isinstance(val, dict):
+            continue
+        in_use = bool(val.get("in_use"))
+        raw = val.get("usercode")
+        if raw is None:
+            raw = val.get("code")
+        code = str(raw or "").strip()
+        if code:
+            in_use = True
+        entry: Dict[str, Any] = {"in_use": in_use, "slot": slot}
+        if code:
+            entry["code_fp"] = _code_fp_from_pin(code)
+        out[slot] = entry
+    return out
+
+
+def read_lock_usercode_slots(
+    ha: HaClient, entity_id: str
+) -> Tuple[Dict[int, Dict[str, Any]], Optional[str], int]:
+    """Fetch lock slots from HA. Returns (slots, error_hint, http_status)."""
+    body, status = ha.get_lock_usercode(entity_id)
+    if not (200 <= int(status or 0) < 300):
+        return {}, _ha_err_hint(body, status, "get"), int(status or 0)
+    try:
+        slots = _parse_ha_lock_usercodes(body, entity_id)
+    except Exception as exc:
+        return {}, f"get parse: {str(exc)[:100]}", int(status or 0)
+    return slots, None, int(status or 0)
+
+
+def audit_door_usercodes(
     conn,
     data_dir,
     door: Dict[str, Any],
@@ -396,11 +465,179 @@ def reconcile_door_usercodes(
     client: Optional[HaClient] = None,
     deny_all: bool = False,
 ) -> Dict[str, Any]:
+    """Compare CAP desired PIN fingerprints to live lock slots (no PIN display).
+
+    Returns match_pct / ok plus per-slot status codes only — never plaintext.
+    """
+    door_id = str(door["door_id"])
+    entity = (door.get("ha_lock_entity_id") or "").strip()
+    dtype = str(door.get("door_type") or "").upper()
+    audited_at = int(time.time())
+    result: Dict[str, Any] = {
+        "door_id": door_id,
+        "ok": False,
+        "match_pct": 0,
+        "desired": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "missing_on_lock": 0,
+        "extra_on_lock": 0,
+        "unverifiable": 0,
+        "unassigned": 0,
+        "deny_all": bool(deny_all),
+        "supported": False,
+        "ha_ready": False,
+        "audited_at": audited_at,
+        "slots": [],
+    }
+    if not entity.lower().startswith("lock."):
+        result["error"] = "no_ha_lock"
+        return result
+    if dtype == "ZIGBEE":
+        result["error"] = "zigbee_usercode_not_supported"
+        return result
+    result["supported"] = True
+    result["ha_lock_entity_id"] = entity
+
+    cfg = load_ha_config(data_dir)
+    result["ha_ready"] = bool(cfg.ready_for_api())
+    if not result["ha_ready"]:
+        result["error"] = "ha_not_ready"
+        return result
+
+    ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
+    lock_slots, ha_err, ha_status = read_lock_usercode_slots(ha, entity)
+    if ha_err:
+        result["error"] = ha_err
+        result["ha_status"] = ha_status
+        return result
+    if not lock_slots and ha_status == 200:
+        # Empty parse — service may be missing/unsupported on this HA build.
+        result["error"] = "get_lock_usercode_empty"
+        result["note"] = (
+            "HA returned no slots — update Home Assistant / Z-Wave JS "
+            "or confirm zwave_js.get_lock_usercode is available."
+        )
+        return result
+
+    site_tz = _site_tz(conn, door.get("site_id"))
+    if deny_all:
+        desired: Dict[int, Dict[str, Any]] = {}
+    else:
+        desired = _desired_pin_users(conn, door_id, site_tz, pepper)
+    result["desired"] = len(desired)
+    current = _load_slots(conn, door_id)
+
+    desired_fps = {str(v["code_fp"]) for v in desired.values() if v.get("code_fp")}
+    expected_slots: Dict[int, Dict[str, Any]] = {}
+    for uid, want in desired.items():
+        prev = current.get(uid)
+        if not prev or prev.get("slot") is None:
+            result["unassigned"] += 1
+            result["slots"].append(
+                {
+                    "slot": None,
+                    "user_id": uid,
+                    "status": "unassigned",
+                }
+            )
+            continue
+        slot = int(prev["slot"])
+        expected_slots[slot] = {"user_id": uid, "code_fp": want["code_fp"]}
+
+    matched = mismatched = missing = unverifiable = 0
+    for slot, expect in sorted(expected_slots.items()):
+        actual = lock_slots.get(slot) or {}
+        row = {
+            "slot": slot,
+            "user_id": expect["user_id"],
+            "status": "missing_on_lock",
+        }
+        if not actual.get("in_use"):
+            missing += 1
+            row["status"] = "missing_on_lock"
+        elif not actual.get("code_fp"):
+            unverifiable += 1
+            row["status"] = "unverifiable"
+        elif actual.get("code_fp") == expect["code_fp"]:
+            matched += 1
+            row["status"] = "match"
+        else:
+            mismatched += 1
+            row["status"] = "mismatch"
+        result["slots"].append(row)
+
+    extra = 0
+    for slot, actual in sorted(lock_slots.items()):
+        if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
+            continue
+        if not actual.get("in_use"):
+            continue
+        if slot in expected_slots:
+            continue
+        fp = actual.get("code_fp")
+        if fp and fp in desired_fps:
+            # Code present under a different slot than CAP's map — still drift.
+            extra += 1
+            result["slots"].append(
+                {
+                    "slot": slot,
+                    "status": "extra_wrong_slot",
+                }
+            )
+            continue
+        if not fp:
+            unverifiable += 1
+            result["slots"].append({"slot": slot, "status": "extra_unverifiable"})
+            continue
+        extra += 1
+        result["slots"].append({"slot": slot, "status": "extra_on_lock"})
+
+    result["matched"] = matched
+    result["mismatched"] = mismatched
+    result["missing_on_lock"] = missing + int(result["unassigned"])
+    result["extra_on_lock"] = extra
+    result["unverifiable"] = unverifiable
+
+    denom = max(int(result["desired"]), 1)
+    # Perfect only when every desired PIN matches and nothing else is wrong.
+    problems = (
+        mismatched
+        + missing
+        + int(result["unassigned"])
+        + extra
+        + unverifiable
+    )
+    if int(result["desired"]) == 0 and deny_all:
+        result["ok"] = problems == 0
+        result["match_pct"] = 100 if result["ok"] else 0
+    elif int(result["desired"]) == 0:
+        result["ok"] = problems == 0
+        result["match_pct"] = 100 if result["ok"] else 0
+    else:
+        result["match_pct"] = int(round(100.0 * matched / denom))
+        result["ok"] = problems == 0 and matched == int(result["desired"])
+    return result
+
+
+def reconcile_door_usercodes(
+    conn,
+    data_dir,
+    door: Dict[str, Any],
+    pepper: bytes,
+    *,
+    client: Optional[HaClient] = None,
+    deny_all: bool = False,
+    force: bool = False,
+) -> Dict[str, Any]:
     """Reconcile one lock door. Returns summary counts (no secrets).
 
     When deny_all is True, desired set is empty so all CAP-managed slots are cleared
     (slot 1 / master is never written by CAP). Turning deny_all off restores via a
     normal reconcile with ACL+schedule desired set.
+
+    When force is True, re-set every desired PIN even if CAP believes it already matches
+    (used after a failed lock audit / drift repair).
     """
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
@@ -414,6 +651,7 @@ def reconcile_door_usercodes(
         "skipped_no_slot": 0,
         "missing_wrap": 0,
         "deny_all": bool(deny_all),
+        "force": bool(force),
     }
     if not entity.lower().startswith("lock."):
         return summary
@@ -468,7 +706,12 @@ def reconcile_door_usercodes(
         pin = want["pin"]
         fp = want["code_fp"]
         prev = current.get(uid)
-        if prev and prev.get("code_fp") == fp and prev.get("last_sync_ok"):
+        if (
+            not force
+            and prev
+            and prev.get("code_fp") == fp
+            and prev.get("last_sync_ok")
+        ):
             summary["unchanged"] += 1
             continue
         if prev and prev.get("slot") is not None:

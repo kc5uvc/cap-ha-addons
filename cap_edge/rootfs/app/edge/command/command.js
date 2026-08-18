@@ -78,6 +78,8 @@
     popOpenBtn: document.getElementById("popOpenBtn"),
     popHeldBtn: document.getElementById("popHeldBtn"),
     popSyncPinsBtn: document.getElementById("popSyncPinsBtn"),
+    popAuditPinsBtn: document.getElementById("popAuditPinsBtn"),
+    popRepairPinsBtn: document.getElementById("popRepairPinsBtn"),
     popDenyAll: document.getElementById("popDenyAll"),
     popCamera: document.getElementById("popCamera"),
     popFraudCompare: document.getElementById("popFraudCompare"),
@@ -1547,6 +1549,15 @@
       lock && st.lock_jammed ? `<span class="badge red">Jammed</span>` : "",
       st.deny_all ? `<span class="badge red">Deny all</span>` : "",
       lock && st.usercode_sync_stale ? `<span class="badge yellow">PIN sync</span>` : "",
+      (() => {
+        if (!lock) return "";
+        const a = st.usercode_audit;
+        if (!a || a.audited_at == null) return "";
+        if (a.error) return `<span class="badge yellow">Audit err</span>`;
+        if (a.ok) return `<span class="badge ha">Audit 100%</span>`;
+        const pct = Math.round(Number(a.match_pct) || 0);
+        return `<span class="badge yellow">Audit ${pct}%</span>`;
+      })(),
       summary.badge === "unknown" ? `<span class="badge red">Unknown tag</span>` : "",
       summary.badge === "denied" ? `<span class="badge yellow">Denied</span>` : "",
       cover ? `<span class="badge ha">HA</span>` : "",
@@ -1946,6 +1957,35 @@
         els.popSyncPinsBtn.classList.add("hidden");
       }
     }
+    if (els.popAuditPinsBtn) {
+      if (lock && canInteract()) {
+        els.popAuditPinsBtn.classList.remove("hidden");
+        const a = st.usercode_audit || {};
+        if (a.audited_at != null && !a.error) {
+          els.popAuditPinsBtn.textContent = a.ok
+            ? "Audit lock slots (100%)"
+            : `Audit lock slots (${Math.round(Number(a.match_pct) || 0)}%)`;
+        } else {
+          els.popAuditPinsBtn.textContent = "Audit lock slots";
+        }
+      } else {
+        els.popAuditPinsBtn.classList.add("hidden");
+      }
+    }
+    if (els.popRepairPinsBtn) {
+      const a = st.usercode_audit || {};
+      const showRepair =
+        lock &&
+        canInteract() &&
+        a.audited_at != null &&
+        !a.ok &&
+        !a.error;
+      if (showRepair) {
+        els.popRepairPinsBtn.classList.remove("hidden");
+      } else if (els.popRepairPinsBtn) {
+        els.popRepairPinsBtn.classList.add("hidden");
+      }
+    }
     if (els.popDenyAll) {
       els.popDenyAll.checked = !!st.deny_all;
     }
@@ -1976,6 +2016,16 @@
           line += ` · PINs ${Number(sync.synced || 0)}/${Number(sync.desired || 0)}`;
           if (Number(sync.missing_wrap || 0) > 0) {
             line += ` · ${sync.missing_wrap} need re-enter`;
+          }
+        }
+        const audit = st.usercode_audit || {};
+        if (audit.audited_at != null) {
+          if (audit.error) {
+            line += " · Audit unavailable";
+          } else if (audit.ok) {
+            line += " · Audit 100%";
+          } else {
+            line += ` · Audit ${Math.round(Number(audit.match_pct) || 0)}%`;
           }
         }
         if (st.battery_pct != null && st.battery_pct !== "") {
@@ -2522,6 +2572,7 @@
               ha_contact_state: prev.ha_contact_state,
               usercode_sync_stale: prev.usercode_sync_stale,
               usercode_sync: prev.usercode_sync,
+              usercode_audit: prev.usercode_audit,
               battery_pct:
                 p.status.battery_pct != null ? p.status.battery_pct : prev.battery_pct,
               lock_jammed:
@@ -3051,6 +3102,90 @@
       } finally {
         els.popSyncPinsBtn.disabled = false;
       }
+    });
+  }
+
+  async function runUsercodeAudit(doorId, { repair }) {
+    const door = state.doors.get(doorId);
+    if (!door || !isLockDoor(door)) return;
+    const label = repair ? "Reprogramming…" : "Auditing…";
+    setConn("warn", label);
+    if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = true;
+    if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = true;
+    try {
+      const data = await api(
+        `/api/doors/${encodeURIComponent(doorId)}/usercode_audit`,
+        {
+          method: "POST",
+          body: JSON.stringify({ repair: !!repair }),
+        }
+      );
+      if (data.status) door.status = data.status;
+      setDoor(door);
+      syncPopoverControls(door);
+      applyDoorUpdate(door);
+      const a = data.audit || data.usercode_audit || {};
+      const parts = [];
+      if (a.error) {
+        parts.push(String(a.error).slice(0, 160));
+        if (a.note) parts.push(String(a.note).slice(0, 120));
+      } else if (a.ok) {
+        parts.push(`Audit 100% (${Number(a.matched || 0)}/${Number(a.desired || 0)})`);
+      } else {
+        parts.push(`Audit ${Math.round(Number(a.match_pct) || 0)}%`);
+        if (a.matched != null) {
+          parts.push(`matched ${a.matched}/${a.desired || 0}`);
+        }
+        if (a.mismatched) parts.push(`mismatch ${a.mismatched}`);
+        if (a.missing_on_lock) parts.push(`missing ${a.missing_on_lock}`);
+        if (a.extra_on_lock) parts.push(`extra ${a.extra_on_lock}`);
+        if (a.unverifiable) parts.push(`unverifiable ${a.unverifiable}`);
+      }
+      if (data.repair && data.repair.skipped !== "already_ok") {
+        const r = data.repair || {};
+        const rp = [];
+        if (r.set) rp.push(`set ${r.set}`);
+        if (r.cleared) rp.push(`cleared ${r.cleared}`);
+        if (r.errors) rp.push(`errors ${r.errors}`);
+        if (rp.length) parts.push(`repair: ${rp.join(", ")}`);
+      }
+      setConn("ok", "Live");
+      alert(parts.join(" · ") || "Audit finished.");
+    } catch (e) {
+      setConn("bad", "Error");
+      alert(e.message || "Lock audit failed");
+    } finally {
+      if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = false;
+      if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = false;
+    }
+  }
+
+  if (els.popAuditPinsBtn) {
+    els.popAuditPinsBtn.addEventListener("click", async () => {
+      if (!state.popDoorId) return;
+      if (!canInteract()) {
+        alert("You do not have permission to audit lock slots.");
+        return;
+      }
+      await runUsercodeAudit(state.popDoorId, { repair: false });
+    });
+  }
+
+  if (els.popRepairPinsBtn) {
+    els.popRepairPinsBtn.addEventListener("click", async () => {
+      if (!state.popDoorId) return;
+      if (!canInteract()) {
+        alert("You do not have permission to reprogram lock PINs.");
+        return;
+      }
+      if (
+        !confirm(
+          "Reprogram CAP PIN slots on this lock from current rights/schedules? Slot 1 (master) is left alone. Codes are never shown."
+        )
+      ) {
+        return;
+      }
+      await runUsercodeAudit(state.popDoorId, { repair: true });
     });
   }
 

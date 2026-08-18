@@ -1027,6 +1027,18 @@ def start_server(
                 self._send(status, resp)
                 return
 
+            if path.startswith("/api/doors/") and path.endswith("/usercode_audit"):
+                auth = self._require_right("command_interact")
+                if not auth:
+                    return
+                door_id = unquote(path[len("/api/doors/") : -len("/usercode_audit")])
+                repair = bool((data or {}).get("repair"))
+                resp, status = command_api.door_usercode_audit(
+                    door_id, repair=repair
+                )
+                self._send(status, resp)
+                return
+
             if path.startswith("/api/doors/") and path.endswith("/telemetry"):
                 # Machine / edge_token (or session with interact)
                 auth = self._resolve_auth()
