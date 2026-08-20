@@ -522,7 +522,7 @@ def pull_replica(api_base: str, token: str, state: State, ssl_context) -> None:
     threading.Thread(target=_bg_usercodes, daemon=True).start()
 
 
-def drain_edge_jobs(api_base: str, token: str, ssl_context) -> int:
+def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
     """Claim and run outbound cloud jobs (e.g. Synology List cameras)."""
     base = api_base.rstrip("/")
     try:
@@ -577,6 +577,82 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context) -> int:
                         "attempts": attempts,
                         "error": err,
                     }
+            elif jtype == "camera_snapshot":
+                door_id = str(req.get("door_id") or "").strip()
+                if not door_id:
+                    err = "missing_door_id"
+                elif state is None:
+                    err = "no_state"
+                else:
+                    from edge.camera import (
+                        camera_config_from_door_row,
+                        grab_snapshot,
+                    )
+
+                    try:
+                        row = state.conn.execute(
+                            """
+                            SELECT door_id, name, camera_provider, camera_config_json
+                            FROM doors WHERE door_id = ?
+                            """,
+                            (door_id,),
+                        ).fetchone()
+                    except Exception:
+                        row = state.conn.execute(
+                            """
+                            SELECT door_id, camera_provider, camera_config_json
+                            FROM doors WHERE door_id = ?
+                            """,
+                            (door_id,),
+                        ).fetchone()
+                    if not row:
+                        err = "door_not_found"
+                    else:
+                        provider, cfg = camera_config_from_door_row(row)
+                        if not provider:
+                            err = "no_camera"
+                        else:
+                            jpeg, detail = grab_snapshot(
+                                provider,
+                                cfg,
+                                data_dir=state.data_dir,
+                                timeout=8.0,
+                            )
+                            if not jpeg:
+                                err = detail or "snapshot_failed"
+                            else:
+                                # Upload still to CAP (same path as Command).
+                                import urllib.request
+
+                                up_url = (
+                                    f"{base}/api/board/doors/"
+                                    f"{door_id}/camera/snapshot"
+                                )
+                                headers = {
+                                    "Authorization": f"Bearer {token}",
+                                    "Content-Type": "image/jpeg",
+                                    "X-CAP-Source": "edge_job",
+                                    "X-CAP-Kind": "snapshot",
+                                    "User-Agent": (
+                                        f"CloudAccessPro-Edge/{read_agent_version()}"
+                                    ),
+                                }
+                                up_req = urllib.request.Request(
+                                    up_url,
+                                    data=jpeg,
+                                    headers=headers,
+                                    method="POST",
+                                )
+                                with urllib.request.urlopen(
+                                    up_req, timeout=25, context=ssl_context
+                                ) as resp:
+                                    resp.read()
+                                ok = True
+                                result = {
+                                    "uploaded": True,
+                                    "detail": detail or "ok",
+                                    "door_id": door_id,
+                                }
             else:
                 err = f"unknown_job_type:{jtype}"
         except Exception as e:
@@ -1684,7 +1760,9 @@ def main() -> int:
 
                 # Outbound Admin jobs (Synology List, …) — claim while Edge has token.
                 try:
-                    n_jobs = drain_edge_jobs(args.api_base, token, ssl_context)
+                    n_jobs = drain_edge_jobs(
+                        args.api_base, token, ssl_context, state=state
+                    )
                     if n_jobs:
                         print(f"[jobs] completed {n_jobs}")
                 except Exception as e:
@@ -1794,7 +1872,9 @@ def main() -> int:
             if not tok:
                 continue
             try:
-                n_jobs = drain_edge_jobs(args.api_base, tok, ssl_context)
+                n_jobs = drain_edge_jobs(
+                    args.api_base, tok, ssl_context, state=state
+                )
                 if n_jobs:
                     print(f"[jobs] completed {n_jobs}")
             except Exception as e:
