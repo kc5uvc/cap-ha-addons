@@ -563,6 +563,9 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                     "try_loopback": False,
                 }
                 cams, detail, attempts = list_synology_cameras(cfg, timeout=15.0)
+                from edge.camera import drain_synology_alerts
+
+                syn_alerts = drain_synology_alerts()
                 if detail == "ok":
                     ok = True
                     result = {
@@ -580,6 +583,15 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                         "attempts": attempts,
                         "error": err,
                     }
+                if syn_alerts:
+                    result["synology_alerts"] = syn_alerts
+                    # Prefer max latency from alerts for Cloud threshold checks.
+                    try:
+                        result["ss_latency_ms"] = max(
+                            int(a.get("ms") or 0) for a in syn_alerts
+                        )
+                    except Exception:
+                        pass
             elif jtype == "camera_snapshot":
                 door_id = str(req.get("door_id") or "").strip()
                 if not door_id:
@@ -633,8 +645,18 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                             data_dir=(state.data_dir if state is not None else None),
                             timeout=15.0,
                         )
+                        from edge.camera import drain_synology_alerts
+
+                        syn_alerts = drain_synology_alerts()
                         if not jpeg:
                             err = detail or "snapshot_failed"
+                            result = {
+                                "detail": detail,
+                                "door_id": door_id,
+                                "error": err,
+                            }
+                            if syn_alerts:
+                                result["synology_alerts"] = syn_alerts
                         else:
                             # Warm Edge Command hot-cache. Cloud Admin / Cloud
                             # Command refresh jobs used to upload only — so
@@ -703,6 +725,24 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                                 "door_id": door_id,
                                 "local_cached": True,
                             }
+                            if syn_alerts:
+                                result["synology_alerts"] = syn_alerts
+                                try:
+                                    result["ss_latency_ms"] = max(
+                                        int(a.get("ms") or 0) for a in syn_alerts
+                                    )
+                                except Exception:
+                                    pass
+                            # Parse ;ms= from grab_snapshot detail when present.
+                            if result.get("ss_latency_ms") is None and detail:
+                                try:
+                                    for part in str(detail).split(";"):
+                                        part = part.strip()
+                                        if part.startswith("ms="):
+                                            result["ss_latency_ms"] = int(part[3:])
+                                            break
+                                except Exception:
+                                    pass
             else:
                 err = f"unknown_job_type:{jtype}"
         except Exception as e:

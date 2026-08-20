@@ -25,6 +25,17 @@ _SS_SID_TTL_S = 280.0  # SS sessions often last ~5–10 min; refresh early
 # Cap concurrent ffmpeg still/live jobs (Doors thumbs + Live can stampede).
 _FFMPEG_SEM = threading.Semaphore(2)
 
+# Per-NVR serialization + cool-down. Parallel Auth/GetSnapshot storms (Admin
+# multi-thumb refresh, dual-site Edges) can wedge Surveillance Station.
+_SS_GATE_META = threading.Lock()
+_SS_OP_LOCKS: Dict[str, threading.Lock] = {}
+_SS_HOST_HEALTH: Dict[str, Dict[str, Any]] = {}
+_SS_PENDING_ALERTS: List[Dict[str, Any]] = []
+_SS_COOLDOWN_S = 45.0
+_SS_SLOW_WARN_MS = 5000
+_SS_SLOW_ALERT_MS = 10000
+_SS_ALERT_MIN_INTERVAL_S = 120.0
+
 
 def camera_config_from_door_row(row) -> Tuple[Optional[str], Dict[str, Any]]:
     provider = None
@@ -118,6 +129,12 @@ def grab_snapshot(
             jpeg, detail = _synology_snapshot(cfg, timeout=timeout)
             if jpeg:
                 return _done(jpeg, detail)
+            # Cool-down / busy: do not pile onto the same NVR via RTSP/HTTP.
+            d0 = (detail or "").split(";", 1)[0].strip().lower()
+            if d0 in ("synology_cooldown", "synology_busy") or d0.startswith(
+                "synology_cooldown"
+            ):
+                return _done(None, detail)
             # Soft SS failure → try snapshot_url then RTSP (don't stack after host timeouts).
             soft = detail in (
                 "ss_snapshot_failed",
@@ -332,11 +349,192 @@ def _ss_sid_key(host: str, cfg: Dict[str, Any]) -> str:
 
 
 def clear_synology_session_cache() -> None:
-    """Test helper — drop SID / preferred-host memory."""
+    """Test helper — drop SID / preferred-host / gate health memory."""
     with _SS_LOCK:
         _SS_SID_CACHE.clear()
         _SS_HOST_PREF.clear()
         _SS_AUTH_VER.clear()
+    with _SS_GATE_META:
+        _SS_HOST_HEALTH.clear()
+        _SS_PENDING_ALERTS.clear()
+
+
+def _ss_nvr_gate_key(cfg: Dict[str, Any]) -> str:
+    """
+    One lock/cooldown per NVR account+hostname (not per camera).
+    Groups https://host:5001 and http://host:5000 onto the same gate.
+    """
+    host, _ = _synology_normalize_host(cfg)
+    hostname = ""
+    try:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(host if "://" in host else f"https://{host}")
+        hostname = (parsed.hostname or "").strip().lower()
+    except Exception:
+        hostname = ""
+    if not hostname:
+        hostname = (host or "").strip().lower()
+    user = (cfg.get("username") or "").strip().lower()
+    if not hostname and not user:
+        return ""
+    return f"{user}@{hostname}"
+
+
+def _ss_op_lock_for(gate_key: str) -> threading.Lock:
+    with _SS_GATE_META:
+        lock = _SS_OP_LOCKS.get(gate_key)
+        if lock is None:
+            lock = threading.Lock()
+            _SS_OP_LOCKS[gate_key] = lock
+        return lock
+
+
+def _ss_cooldown_remaining(gate_key: str) -> float:
+    if not gate_key:
+        return 0.0
+    with _SS_GATE_META:
+        row = _SS_HOST_HEALTH.get(gate_key) or {}
+        until = float(row.get("cooldown_until") or 0)
+    rem = until - time.time()
+    return rem if rem > 0 else 0.0
+
+
+def drain_synology_alerts(*, limit: int = 20) -> List[Dict[str, Any]]:
+    """Pop pending NVR slow/timeout alerts for Edge uplink / job results."""
+    with _SS_GATE_META:
+        out = list(_SS_PENDING_ALERTS[: max(0, int(limit))])
+        del _SS_PENDING_ALERTS[: len(out)]
+    return out
+
+
+def _ss_queue_alert(alert: Dict[str, Any]) -> None:
+    """Rate-limited pending alert (also printed to stderr)."""
+    gate_key = str(alert.get("gate_key") or "")
+    level = str(alert.get("level") or "warn")
+    now = time.time()
+    with _SS_GATE_META:
+        row = _SS_HOST_HEALTH.setdefault(gate_key, {})
+        last_at = float(row.get("last_alert_at") or 0)
+        last_level = str(row.get("last_alert_level") or "")
+        # Always allow alert-level after warn, or after interval.
+        if (
+            last_at
+            and (now - last_at) < _SS_ALERT_MIN_INTERVAL_S
+            and not (level == "alert" and last_level != "alert")
+        ):
+            return
+        row["last_alert_at"] = now
+        row["last_alert_level"] = level
+        _SS_PENDING_ALERTS.append(dict(alert))
+        if len(_SS_PENDING_ALERTS) > 50:
+            del _SS_PENDING_ALERTS[:-40]
+    try:
+        print(
+            f"[synology] {level.upper()} op={alert.get('op')} "
+            f"host={gate_key} ms={alert.get('ms')} detail={alert.get('detail')}",
+            file=__import__("sys").stderr,
+        )
+    except Exception:
+        pass
+
+
+def _ss_gate_acquire(
+    cfg: Dict[str, Any], *, op: str, wait_s: float
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """
+    Acquire per-NVR op lock (or fail fast on cool-down / busy).
+    Returns (fail_detail, token). token must be passed to _ss_gate_release.
+    """
+    gate_key = _ss_nvr_gate_key(cfg)
+    if not gate_key:
+        return None, {"gate_key": "", "op": op, "t0": time.perf_counter(), "lock": None}
+
+    rem = _ss_cooldown_remaining(gate_key)
+    if rem > 0:
+        detail = f"synology_cooldown;remain_s={int(rem + 0.999)}"
+        _ss_queue_alert(
+            {
+                "gate_key": gate_key,
+                "op": op,
+                "ms": 0,
+                "detail": detail,
+                "level": "alert",
+                "at": time.time(),
+            }
+        )
+        return detail, None
+
+    lock = _ss_op_lock_for(gate_key)
+    wait = max(0.5, float(wait_s))
+    got = lock.acquire(timeout=wait)
+    if not got:
+        detail = "synology_busy"
+        _ss_queue_alert(
+            {
+                "gate_key": gate_key,
+                "op": op,
+                "ms": int(wait * 1000),
+                "detail": detail,
+                "level": "warn",
+                "at": time.time(),
+            }
+        )
+        return detail, None
+    return None, {
+        "gate_key": gate_key,
+        "op": op,
+        "t0": time.perf_counter(),
+        "lock": lock,
+    }
+
+
+def _ss_gate_release(token: Optional[Dict[str, Any]], *, detail: str) -> None:
+    if not token:
+        return
+    lock = token.get("lock")
+    gate_key = str(token.get("gate_key") or "")
+    op = str(token.get("op") or "ss")
+    t0 = float(token.get("t0") or time.perf_counter())
+    ms = int((time.perf_counter() - t0) * 1000)
+    try:
+        if lock is not None:
+            lock.release()
+    except RuntimeError:
+        pass
+    if not gate_key:
+        return
+
+    timed_out = _is_timeout_detail(detail)
+    level = None
+    if timed_out or (detail or "").startswith("synology_cooldown"):
+        level = "alert"
+    elif ms >= _SS_SLOW_ALERT_MS:
+        level = "alert"
+    elif ms >= _SS_SLOW_WARN_MS:
+        level = "warn"
+
+    with _SS_GATE_META:
+        row = _SS_HOST_HEALTH.setdefault(gate_key, {})
+        row["last_ms"] = ms
+        row["last_detail"] = (detail or "")[:160]
+        row["last_op"] = op
+        row["last_at"] = time.time()
+        if timed_out:
+            row["cooldown_until"] = time.time() + _SS_COOLDOWN_S
+            row["cooldown_reason"] = (detail or "timed out")[:120]
+
+    if level:
+        _ss_queue_alert(
+            {
+                "gate_key": gate_key,
+                "op": op,
+                "ms": ms,
+                "detail": (detail or "")[:160],
+                "level": level,
+                "at": time.time(),
+            }
+        )
 
 
 def _ss_cache_get_sid(host: str, cfg: Dict[str, Any]) -> Optional[str]:
@@ -779,10 +977,41 @@ def list_synology_cameras(
     """
     List Surveillance Station cameras.
     Returns ([{camera_id, name, has_liveview?}, ...], detail, attempts).
-    attempts entries: {host, phase, ms, ok, detail} for UI/diagnostics.
-    resolve_liveview defaults False (list stays snappy); Save resolves RTSP.
-    Soft wall-clock budget so multi-host stalls cannot run ~10–20s.
+    Serialized per NVR; cool-down after timeouts to protect Surveillance Station.
     """
+    fail, token = _ss_gate_acquire(
+        cfg, op="list", wait_s=max(2.0, float(timeout) + 2.0)
+    )
+    if fail:
+        return (
+            [],
+            fail,
+            [
+                {
+                    "host": "(gate)",
+                    "phase": "gate",
+                    "ms": 0,
+                    "ok": False,
+                    "detail": fail,
+                }
+            ],
+        )
+    detail = "list_exception"
+    try:
+        cams, detail, attempts = _list_synology_cameras_unlocked(
+            cfg, timeout=timeout, resolve_liveview=resolve_liveview
+        )
+        return cams, detail, attempts
+    finally:
+        _ss_gate_release(token, detail=detail)
+
+
+def _list_synology_cameras_unlocked(
+    cfg: Dict[str, Any],
+    *,
+    timeout: float = 4.0,
+    resolve_liveview: bool = False,
+) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
     last_err = "missing_ss_host"
     attempts: List[Dict[str, Any]] = []
     deadline = time.time() + max(2.5, min(float(timeout) + 1.5, 10.0))
@@ -992,7 +1221,29 @@ def resolve_synology_liveview(
     """
     Resolve NAS-mediated RTSP paths via GetLiveViewPath.
     Returns ({str(camera_id): rtsp_url}, detail).
+    Serialized per NVR with cool-down after timeouts.
     """
+    fail, token = _ss_gate_acquire(
+        cfg, op="liveview", wait_s=max(2.0, float(timeout) + 2.0)
+    )
+    if fail:
+        return {}, fail
+    detail = "liveview_exception"
+    try:
+        paths, detail = _resolve_synology_liveview_unlocked(
+            cfg, camera_ids, timeout=timeout
+        )
+        return paths, detail
+    finally:
+        _ss_gate_release(token, detail=detail)
+
+
+def _resolve_synology_liveview_unlocked(
+    cfg: Dict[str, Any],
+    camera_ids: Optional[List[Any]] = None,
+    *,
+    timeout: float = 4.0,
+) -> Tuple[Dict[str, str], str]:
     ids = camera_ids
     if ids is None:
         cam = cfg.get("camera_id")
@@ -1048,8 +1299,26 @@ def resolve_synology_snapshot_url(
     a URL that returns JPEG *without* ``_sid`` — otherwise leave unset and keep
     using GetSnapshot via the hot SID cache.
 
-    Returns (url_or_None, detail).
+    Returns (url_or_None, detail). Serialized per NVR with cool-down.
     """
+    fail, token = _ss_gate_acquire(
+        cfg, op="snapshot_url", wait_s=max(2.0, float(timeout) + 2.0)
+    )
+    if fail:
+        return None, fail
+    detail = "snapshot_url_exception"
+    try:
+        url, detail = _resolve_synology_snapshot_url_unlocked(cfg, timeout=timeout)
+        return url, detail
+    finally:
+        _ss_gate_release(token, detail=detail)
+
+
+def _resolve_synology_snapshot_url_unlocked(
+    cfg: Dict[str, Any],
+    *,
+    timeout: float = 3.5,
+) -> Tuple[Optional[str], str]:
     camera_id = cfg.get("camera_id")
     if camera_id is None or str(camera_id).strip() == "":
         return None, "missing_ss_camera"
@@ -1190,6 +1459,22 @@ def _synology_get_snapshot_once(
 
 
 def _synology_snapshot(
+    cfg: Dict[str, Any], *, timeout: float
+) -> Tuple[Optional[bytes], str]:
+    fail, token = _ss_gate_acquire(
+        cfg, op="snapshot", wait_s=max(2.0, float(timeout) + 2.0)
+    )
+    if fail:
+        return None, fail
+    detail = "snapshot_exception"
+    try:
+        data, detail = _synology_snapshot_unlocked(cfg, timeout=timeout)
+        return data, detail
+    finally:
+        _ss_gate_release(token, detail=detail)
+
+
+def _synology_snapshot_unlocked(
     cfg: Dict[str, Any], *, timeout: float
 ) -> Tuple[Optional[bytes], str]:
     camera_id = cfg.get("camera_id")
