@@ -636,6 +636,40 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                         if not jpeg:
                             err = detail or "snapshot_failed"
                         else:
+                            # Warm Edge Command hot-cache. Cloud Admin / Cloud
+                            # Command refresh jobs used to upload only — so
+                            # hosted thumbs looked fine while Edge Command kept
+                            # serving overnight local JPEGs.
+                            if state is not None:
+                                try:
+                                    snap_path = (
+                                        Path(state.data_dir)
+                                        / "camera_snapshots"
+                                        / f"{door_id}.jpg"
+                                    )
+                                    snap_path.parent.mkdir(
+                                        parents=True, exist_ok=True
+                                    )
+                                    snap_path.write_bytes(jpeg)
+                                    at = time.time()
+                                    state.hub.publish(
+                                        "door.camera",
+                                        {
+                                            "door_id": door_id,
+                                            "snapshot_url": (
+                                                f"/api/doors/{door_id}/"
+                                                f"camera/snapshot?t={int(at)}"
+                                            ),
+                                            "kind": "snapshot",
+                                            "source": "edge_job",
+                                        },
+                                    )
+                                except Exception as cache_err:
+                                    print(
+                                        f"[jobs] local still cache failed "
+                                        f"door={door_id}: {cache_err}",
+                                        file=sys.stderr,
+                                    )
                             # Upload still to CAP (same path as Command).
                             import urllib.request
 
@@ -667,6 +701,7 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                                 "uploaded": True,
                                 "detail": detail or "ok",
                                 "door_id": door_id,
+                                "local_cached": True,
                             }
             else:
                 err = f"unknown_job_type:{jtype}"

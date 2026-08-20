@@ -2141,8 +2141,8 @@ class CommandApi:
         Serve door hot-cache JPEG immediately when present.
 
         Stale/missing: kick an async re-grab so tiles stay snappy even when the
-        NVR is slow or unreachable (Shop Pi → House Synology). Never block the
-        GET on a multi-second Synology timeout — that made Command hide thumbs.
+        NVR is slow. Never block the GET on a multi-second Synology timeout —
+        that made Command hide thumbs.
         """
         path = self._local_snapshot_path(door_id)
         cached: Optional[bytes] = None
