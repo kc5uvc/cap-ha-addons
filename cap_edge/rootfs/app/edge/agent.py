@@ -522,6 +522,82 @@ def pull_replica(api_base: str, token: str, state: State, ssl_context) -> None:
     threading.Thread(target=_bg_usercodes, daemon=True).start()
 
 
+def drain_edge_jobs(api_base: str, token: str, ssl_context) -> int:
+    """Claim and run outbound cloud jobs (e.g. Synology List cameras)."""
+    base = api_base.rstrip("/")
+    try:
+        payload = http_json(
+            base + "/api/edge/jobs",
+            headers={"Authorization": f"Bearer {token}"},
+            ssl_context=ssl_context,
+            timeout=20,
+        )
+    except Exception as e:
+        print(f"[jobs] claim failed: {e}", file=sys.stderr)
+        return 0
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if not isinstance(jobs, list) or not jobs:
+        return 0
+    done = 0
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        jid = job.get("job_id")
+        jtype = (job.get("job_type") or "").strip()
+        req = job.get("request") if isinstance(job.get("request"), dict) else {}
+        ok = False
+        result = None
+        err = None
+        try:
+            if jtype == "synology_list":
+                from edge.camera import list_synology_cameras
+
+                cfg = {
+                    "host": (req.get("host") or "").strip(),
+                    "username": (req.get("username") or "").strip(),
+                    "password": req.get("password") or "",
+                    "verify_tls": bool(req.get("verify_tls", True)),
+                    "try_loopback": False,
+                }
+                cams, detail, attempts = list_synology_cameras(cfg, timeout=8.0)
+                if detail == "ok":
+                    ok = True
+                    result = {
+                        "cameras": cams,
+                        "count": len(cams),
+                        "detail": detail,
+                        "attempts": attempts,
+                    }
+                else:
+                    err = detail or "list_failed"
+                    result = {
+                        "cameras": [],
+                        "count": 0,
+                        "detail": detail,
+                        "attempts": attempts,
+                        "error": err,
+                    }
+            else:
+                err = f"unknown_job_type:{jtype}"
+        except Exception as e:
+            err = str(e)[:400]
+            print(f"[jobs] job {jid} failed: {e}", file=sys.stderr)
+        try:
+            http_json(
+                f"{base}/api/edge/jobs/{int(jid)}/result",
+                method="POST",
+                body={"ok": ok, "result": result, "error": err},
+                headers={"Authorization": f"Bearer {token}"},
+                ssl_context=ssl_context,
+                timeout=20,
+            )
+            done += 1
+            print(f"[jobs] job {jid} ({jtype}) {'ok' if ok else 'fail'}")
+        except Exception as e:
+            print(f"[jobs] result post failed for {jid}: {e}", file=sys.stderr)
+    return done
+
+
 def run_usercode_reconcile(state: State) -> None:
     pepper = state.pepper_bytes()
     if not pepper:
@@ -1606,6 +1682,14 @@ def main() -> int:
                 except Exception as e:
                     print(f"[events] uplink failed: {e}", file=sys.stderr)
 
+                # Outbound Admin jobs (Synology List, …) — claim while Edge has token.
+                try:
+                    n_jobs = drain_edge_jobs(args.api_base, token, ssl_context)
+                    if n_jobs:
+                        print(f"[jobs] completed {n_jobs}")
+                except Exception as e:
+                    print(f"[jobs] drain failed: {e}", file=sys.stderr)
+
                 # Retry missing avatars even when replica revision is unchanged
                 # (e.g. photo sync failed earlier during a CAP outage).
                 def _bg_photos_retry():
@@ -1697,7 +1781,24 @@ def main() -> int:
         if args.once:
             print(json.dumps(resp, indent=2))
             return 0
-        time.sleep(max(5, poll))
+        # Between phone-homes, wake often to claim outbound Admin jobs
+        # (List cameras). Heartbeat cadence stays `poll_seconds`.
+        remaining = max(5, poll)
+        while remaining > 0:
+            step = 2 if remaining > 2 else remaining
+            time.sleep(step)
+            remaining -= step
+            if remaining <= 0:
+                break
+            tok = state.get("edge_token")
+            if not tok:
+                continue
+            try:
+                n_jobs = drain_edge_jobs(args.api_base, tok, ssl_context)
+                if n_jobs:
+                    print(f"[jobs] completed {n_jobs}")
+            except Exception as e:
+                print(f"[jobs] drain failed: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

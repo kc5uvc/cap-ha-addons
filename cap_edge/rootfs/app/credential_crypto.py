@@ -147,3 +147,15 @@ def pin_code_fingerprint(raw) -> str:
     """Non-secret fingerprint to detect PIN changes without storing plaintext."""
     value = normalize_credential_value(raw)
     return hashlib.sha256(f"pin_fp|{value}".encode("utf-8")).hexdigest()[:32]
+
+
+def hash_local_master_pin(local_auth_key: str, raw_pin) -> str:
+    """Door-local master verifier: HMAC-SHA256(local_auth_key, pin).hex."""
+    key = normalize_credential_value(local_auth_key)
+    pin = normalize_credential_value(raw_pin)
+    if not key or not pin:
+        raise ValueError("local_auth_key and pin required")
+    return hmac.new(
+        key.encode("utf-8"), pin.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
