@@ -2870,6 +2870,7 @@
     renderBoard();
     renderTray();
     startFetchSse();
+    refreshStaleTileCameras().catch(() => {});
     if (state.tickTimer) clearInterval(state.tickTimer);
     state.tickTimer = setInterval(refreshUnlockVisuals, 1000);
     if (state.coverPollTimer) clearInterval(state.coverPollTimer);
