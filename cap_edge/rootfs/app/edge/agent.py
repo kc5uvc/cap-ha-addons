@@ -581,78 +581,90 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                 door_id = str(req.get("door_id") or "").strip()
                 if not door_id:
                     err = "missing_door_id"
-                elif state is None:
-                    err = "no_state"
                 else:
                     from edge.camera import (
                         camera_config_from_door_row,
                         grab_snapshot,
                     )
 
-                    try:
-                        row = state.conn.execute(
-                            """
-                            SELECT door_id, name, camera_provider, camera_config_json
-                            FROM doors WHERE door_id = ?
-                            """,
-                            (door_id,),
-                        ).fetchone()
-                    except Exception:
-                        row = state.conn.execute(
-                            """
-                            SELECT door_id, camera_provider, camera_config_json
-                            FROM doors WHERE door_id = ?
-                            """,
-                            (door_id,),
-                        ).fetchone()
-                    if not row:
-                        err = "door_not_found"
-                    else:
-                        provider, cfg = camera_config_from_door_row(row)
-                        if not provider:
-                            err = "no_camera"
+                    # Prefer config embedded by CAP (avoids replica race on newly
+                    # bound door cameras). Fall back to local replica row.
+                    provider = (req.get("camera_provider") or "").strip().lower() or None
+                    cfg = req.get("camera_config")
+                    if not isinstance(cfg, dict):
+                        cfg = None
+                    if not provider or cfg is None:
+                        if state is None:
+                            err = "no_state"
+                            provider, cfg = None, None
                         else:
-                            jpeg, detail = grab_snapshot(
-                                provider,
-                                cfg,
-                                data_dir=state.data_dir,
-                                timeout=8.0,
-                            )
-                            if not jpeg:
-                                err = detail or "snapshot_failed"
+                            try:
+                                row = state.conn.execute(
+                                    """
+                                    SELECT door_id, name, camera_provider,
+                                           camera_config_json
+                                    FROM doors WHERE door_id = ?
+                                    """,
+                                    (door_id,),
+                                ).fetchone()
+                            except Exception:
+                                row = state.conn.execute(
+                                    """
+                                    SELECT door_id, camera_provider,
+                                           camera_config_json
+                                    FROM doors WHERE door_id = ?
+                                    """,
+                                    (door_id,),
+                                ).fetchone()
+                            if not row:
+                                err = "door_not_found"
+                                provider, cfg = None, None
                             else:
-                                # Upload still to CAP (same path as Command).
-                                import urllib.request
+                                provider, cfg = camera_config_from_door_row(row)
+                    if not err and not provider:
+                        err = "no_camera"
+                    elif not err:
+                        jpeg, detail = grab_snapshot(
+                            provider,
+                            cfg or {},
+                            data_dir=(state.data_dir if state is not None else None),
+                            timeout=8.0,
+                        )
+                        if not jpeg:
+                            err = detail or "snapshot_failed"
+                        else:
+                            # Upload still to CAP (same path as Command).
+                            import urllib.request
 
-                                up_url = (
-                                    f"{base}/api/board/doors/"
-                                    f"{door_id}/camera/snapshot"
-                                )
-                                headers = {
-                                    "Authorization": f"Bearer {token}",
-                                    "Content-Type": "image/jpeg",
-                                    "X-CAP-Source": "edge_job",
-                                    "X-CAP-Kind": "snapshot",
-                                    "User-Agent": (
-                                        f"CloudAccessPro-Edge/{read_agent_version()}"
-                                    ),
-                                }
-                                up_req = urllib.request.Request(
-                                    up_url,
-                                    data=jpeg,
-                                    headers=headers,
-                                    method="POST",
-                                )
-                                with urllib.request.urlopen(
-                                    up_req, timeout=25, context=ssl_context
-                                ) as resp:
-                                    resp.read()
-                                ok = True
-                                result = {
-                                    "uploaded": True,
-                                    "detail": detail or "ok",
-                                    "door_id": door_id,
-                                }
+                            up_url = (
+                                f"{base}/api/board/doors/"
+                                f"{door_id}/camera/snapshot"
+                            )
+                            headers = {
+                                "Authorization": f"Bearer {token}",
+                                "Content-Type": "image/jpeg",
+                                "X-CAP-Source": "edge_job",
+                                "X-CAP-Kind": "snapshot",
+                                "User-Agent": (
+                                    f"CloudAccessPro-Edge/{read_agent_version()}"
+                                ),
+                            }
+                            up_req = urllib.request.Request(
+                                up_url,
+                                data=jpeg,
+                                headers=headers,
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(
+                                up_req, timeout=25, context=ssl_context
+                            ) as resp:
+                                resp.read()
+                            ok = True
+                            result = {
+                                "uploaded": True,
+                                "detail": detail or "ok",
+                                "door_id": door_id,
+                            }
             else:
                 err = f"unknown_job_type:{jtype}"
         except Exception as e:
