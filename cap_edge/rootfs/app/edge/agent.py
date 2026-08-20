@@ -403,7 +403,10 @@ class State:
             maps_dir=self.maps_dir,
             legacy_path=self.layout_legacy_path,
         )
-        self.recent = RecentEventsStore(self.recent_path)
+        self.recent = RecentEventsStore(
+            self.recent_path,
+            event_stills_dir=self.data_dir / "camera_snapshots" / "events",
+        )
         self.hub = EventHub()
         try:
             self.runtime.seed_from_replica(self.conn)
@@ -1141,7 +1144,9 @@ def main() -> int:
                         )
                 except Exception:
                     pass
-                command.record_access_for_command(evt)
+                recorded = command.record_access_for_command(evt) or {}
+                if recorded.get("id"):
+                    evt["id"] = recorded["id"]
             if door_id and (resp.get("granted") or resp.get("access")):
                 try:
                     from edge.unlock_schedule import arm_presence
@@ -1202,6 +1207,7 @@ def main() -> int:
                         source=evt.get("source") or "CAP Edge",
                         kind="grant",
                         user_hint=(evt.get("user_hint") or evt.get("name") or "")[:128],
+                        event_id=evt.get("id"),
                     )
                 except Exception:
                     pass
@@ -1322,7 +1328,9 @@ def main() -> int:
             except Exception:
                 pass
             try:
-                command.record_access_for_command(evt)
+                recorded = command.record_access_for_command(evt) or {}
+                if recorded.get("id"):
+                    evt["id"] = recorded["id"]
             except Exception as e:
                 print(f"[local_access] command record failed: {e}", file=sys.stderr)
             if resp.get("granted"):
@@ -1365,6 +1373,7 @@ def main() -> int:
                         str(door_id),
                         source=resp.get("source") or "Door Local",
                         kind=resp.get("kind") or "local_access",
+                        event_id=evt.get("id"),
                     )
                 except Exception:
                     pass

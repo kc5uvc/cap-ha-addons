@@ -8,7 +8,7 @@
   <link rel="icon" href="brand/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="brand/favicon-32.png" sizes="32x32" />
   <link rel="apple-touch-icon" href="brand/favicon.png" />
-  <link rel="stylesheet" href="command.css?v=0.7.93" /></head>
+  <link rel="stylesheet" href="command.css?v=0.7.111" /></head>
 <body>
   <div id="gate" class="gate">
     <div class="gate-card">
@@ -204,6 +204,21 @@
     </div>
   </div>
 
+  <div id="eventStillModal" class="popover locked-modal hidden" role="dialog" aria-modal="true">
+    <div class="popover-card live-card">
+      <div class="popover-head">
+        <div>
+          <h2 id="eventStillTitle">Entry still</h2>
+          <p class="muted" id="eventStillSub">Camera</p>
+        </div>
+        <button type="button" id="eventStillClose" class="btn icon" aria-label="Close">✕</button>
+      </div>
+      <div class="live-body">
+        <img id="eventStillImg" alt="Entry still" />
+      </div>
+    </div>
+  </div>
+
   <div id="liveModal" class="popover hidden" role="dialog" aria-modal="true">
     <div class="popover-card live-card">
       <div class="popover-head">
@@ -226,5 +241,5 @@
     </div>
   </div>
 
-  <script src="command.js?v=0.7.104"></script></body>
+  <script src="command.js?v=0.7.111"></script></body>
 </html>

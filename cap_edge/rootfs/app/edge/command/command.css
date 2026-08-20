@@ -1260,12 +1260,12 @@ body.is-fullscreen .top {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 220px;
+  max-height: 280px;
   overflow: auto;
 }
 .recent-list li {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   gap: 0.5rem;
   align-items: center;
   padding: 0.45rem 0;
@@ -1274,6 +1274,40 @@ body.is-fullscreen .top {
 }
 .recent-list .ok { color: var(--green); }
 .recent-list .bad { color: var(--red); }
+.recent-list .recent-still {
+  width: 48px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: contain;
+  background: #0b1220;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  padding: 0;
+}
+.recent-list .recent-still-empty {
+  width: 48px;
+  height: 36px;
+  border-radius: 4px;
+  border: 1px dashed var(--line);
+  opacity: 0.35;
+}
+.popover.locked-modal {
+  /* Block interaction with the board until closed via ✕ */
+  pointer-events: auto;
+  z-index: 80;
+}
+body.event-still-locked {
+  overflow: hidden;
+}
+body.event-still-locked #popover,
+body.event-still-locked #board,
+body.event-still-locked .top,
+body.event-still-locked .tray {
+  pointer-events: none;
+}
+.popover.locked-modal .popover-card {
+  pointer-events: auto;
+}
 
 @keyframes rise {
   from { opacity: 0; transform: translateY(8px); }

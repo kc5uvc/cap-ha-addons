@@ -1334,7 +1334,8 @@ class CommandApi:
         if lock_entity:
             evt["ha_lock_entity_id"] = lock_entity
         self.event_enqueue(evt)
-        self.record_access_for_command(evt)
+        recorded = self.record_access_for_command(evt) or {}
+        event_id = recorded.get("id")
         summary = self._summary(str(door_id))
         effective_uid = photo_uid or uid
         if effective_uid is not None:
@@ -1404,6 +1405,7 @@ class CommandApi:
                 user_id=effective_uid,
                 source=source,
                 kind="command_open",
+                event_id=event_id,
             )
         except Exception:
             pass
@@ -1815,6 +1817,23 @@ class CommandApi:
         root = Path(self.data_dir or ".") / "camera_snapshots" / "grants"
         return root / f"{door_id}.json"
 
+    def _local_event_still_path(self, door_id: str, event_id: str):
+        from pathlib import Path
+
+        safe_door = "".join(
+            ch if ch.isalnum() or ch in "-_" else "_" for ch in str(door_id)
+        )[:128]
+        safe_eid = "".join(
+            ch if ch.isalnum() or ch in "-_" else "_" for ch in str(event_id)
+        )[:128]
+        root = (
+            Path(self.data_dir or ".")
+            / "camera_snapshots"
+            / "events"
+            / safe_door
+        )
+        return root / f"{safe_eid}.jpg"
+
     def schedule_camera_snapshot(
         self,
         door_id: str,
@@ -1824,6 +1843,7 @@ class CommandApi:
         kind: str = "snapshot",
         user_hint: str = "",
         door_name: str = "",
+        event_id: str = "",
     ) -> None:
         """Async still capture — never blocks unlock."""
 
@@ -1837,6 +1857,7 @@ class CommandApi:
                     upload=True,
                     user_hint=user_hint,
                     door_name=door_name,
+                    event_id=event_id,
                 )
             except Exception as e:
                 print(f"[camera] snapshot failed door={door_id}: {e}", file=sys.stderr)
@@ -1853,6 +1874,7 @@ class CommandApi:
         upload: bool = True,
         user_hint: str = "",
         door_name: str = "",
+        event_id: str = "",
     ) -> Tuple[Dict[str, Any], int]:
         from edge.camera import camera_config_from_door_row, grab_snapshot
 
@@ -1935,12 +1957,31 @@ class CommandApi:
             except Exception:
                 pass
             grant_url = f"/api/doors/{door_id}/camera/grant_still?t={int(at)}"
+        event_still_url = None
+        eid = str(event_id or "").strip()
+        # Per-event stills for Command Last 5 whenever we have an event id
+        # (skip bare operator "snapshot" jobs with no event).
+        if eid and kind_l != "snapshot":
+            epath = self._local_event_still_path(door_id, eid)
+            epath.parent.mkdir(parents=True, exist_ok=True)
+            epath.write_bytes(jpeg)
+            still_path = f"/api/doors/{door_id}/camera/event_still/{eid}"
+            event_still_url = f"{still_path}?t={int(at)}"
+            try:
+                self.recent.attach_still(str(door_id), eid, still_path)
+            except Exception as e:
+                print(
+                    f"[camera] attach still failed door={door_id}: {e}",
+                    file=sys.stderr,
+                )
         self.hub.publish(
             "door.camera",
             {
                 "door_id": door_id,
                 "snapshot_url": f"/api/doors/{door_id}/camera/snapshot?t={int(at)}",
                 "grant_still_url": grant_url,
+                "event_id": eid or None,
+                "event_still_url": event_still_url,
                 "kind": kind_l,
                 "user_id": user_id,
                 "at": at,
@@ -1971,12 +2012,25 @@ class CommandApi:
             "grant_still_url": (
                 f"/api/doors/{door_id}/camera/grant_still" if kind_l == "grant" else None
             ),
+            "event_id": eid or None,
+            "event_still_url": event_still_url,
         }, 200
 
     def get_grant_still_bytes(
         self, door_id: str
     ) -> Tuple[Optional[bytes], int, str]:
         path = self._local_grant_still_path(door_id)
+        if path.is_file():
+            return path.read_bytes(), 200, "image/jpeg"
+        return None, 404, "application/json"
+
+    def get_event_still_bytes(
+        self, door_id: str, event_id: str
+    ) -> Tuple[Optional[bytes], int, str]:
+        eid = str(event_id or "").strip()
+        if not eid:
+            return None, 404, "application/json"
+        path = self._local_event_still_path(door_id, eid)
         if path.is_file():
             return path.read_bytes(), 200, "image/jpeg"
         return None, 404, "application/json"

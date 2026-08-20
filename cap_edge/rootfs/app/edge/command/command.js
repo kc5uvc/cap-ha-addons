@@ -98,6 +98,11 @@
     liveImg: document.getElementById("liveImg"),
     liveOverlayTitle: document.getElementById("liveOverlayTitle"),
     liveOverlayTime: document.getElementById("liveOverlayTime"),
+    eventStillModal: document.getElementById("eventStillModal"),
+    eventStillTitle: document.getElementById("eventStillTitle"),
+    eventStillSub: document.getElementById("eventStillSub"),
+    eventStillClose: document.getElementById("eventStillClose"),
+    eventStillImg: document.getElementById("eventStillImg"),
   };
 
   try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch (e) {}
@@ -2334,20 +2339,7 @@
         state.doors.set(doorId, door);
         syncPopoverControls(door);
       }
-      const events = recent.events || [];
-      if (!events.length) {
-        els.popRecent.innerHTML = `<li class="muted">No scans yet</li>`;
-      } else {
-        els.popRecent.innerHTML = events.map((ev) => {
-          const who = ev.user_hint || (ev.kind === "remote_open" ? "Command" : "—");
-          const cls = ev.granted ? "ok" : "bad";
-          return `<li>
-            <span class="${cls}">${ev.granted ? "OK" : "DENY"}</span>
-            <span>${escapeHtml(who)}<div class="muted">${escapeHtml(ev.reason || "")}</div></span>
-            <span class="muted">${escapeHtml(formatSiteTime(ev.at))}</span>
-          </li>`;
-        }).join("");
-      }
+      renderRecentEvents(door, recent.events || []);
       if (recent.summary) {
         door.summary = recent.summary;
         state.doors.set(doorId, door);
@@ -2356,6 +2348,73 @@
     } catch (e) {
       els.popRecent.innerHTML = `<li class="muted">${escapeHtml(e.message)}</li>`;
     }
+  }
+
+  function renderRecentEvents(door, events) {
+    if (!els.popRecent) return;
+    if (!events.length) {
+      els.popRecent.innerHTML = `<li class="muted">No scans yet</li>`;
+      return;
+    }
+    els.popRecent.innerHTML = events.map((ev) => {
+      const who = ev.user_hint || (ev.kind === "remote_open" ? "Command" : "—");
+      const cls = ev.granted ? "ok" : "bad";
+      const still = (ev.still_url || "").trim();
+      const stillHtml = still
+        ? `<img class="recent-still" role="button" tabindex="0" data-still-url="${escapeHtml(still)}" data-still-who="${escapeHtml(who)}" data-still-at="${escapeHtml(formatSiteTime(ev.at))}" alt="Entry still" title="Open entry still" />`
+        : `<span class="recent-still-empty" aria-hidden="true"></span>`;
+      return `<li>
+        <span class="${cls}">${ev.granted ? "OK" : "DENY"}</span>
+        <span>${escapeHtml(who)}<div class="muted">${escapeHtml(ev.reason || "")}</div></span>
+        <span class="muted">${escapeHtml(formatSiteTime(ev.at))}</span>
+        ${stillHtml}
+      </li>`;
+    }).join("");
+    els.popRecent.querySelectorAll("img.recent-still").forEach((img) => {
+      const url = img.getAttribute("data-still-url");
+      if (url) loadAuthImage(img, url).catch(() => {});
+      const open = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openEventStillPreview({
+          door,
+          url: img.getAttribute("data-still-url"),
+          who: img.getAttribute("data-still-who") || "",
+          at: img.getAttribute("data-still-at") || "",
+        });
+      };
+      img.addEventListener("click", open);
+      img.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") open(e);
+      });
+    });
+  }
+
+  function closeEventStillPreview() {
+    if (!els.eventStillModal) return;
+    els.eventStillModal.classList.add("hidden");
+    document.body.classList.remove("event-still-locked");
+    if (els.eventStillImg) {
+      els.eventStillImg.removeAttribute("src");
+      if (els.eventStillImg._blobUrl) {
+        try { URL.revokeObjectURL(els.eventStillImg._blobUrl); } catch (e) { /* ignore */ }
+        els.eventStillImg._blobUrl = null;
+      }
+    }
+  }
+
+  async function openEventStillPreview({ door, url, who, at }) {
+    if (!els.eventStillModal || !url) return;
+    if (els.eventStillTitle) {
+      els.eventStillTitle.textContent = who ? `Entry still · ${who}` : "Entry still";
+    }
+    if (els.eventStillSub) {
+      const doorName = (door && (door.name || door.door_id)) || "";
+      els.eventStillSub.textContent = [doorName, at].filter(Boolean).join(" · ") || "Camera";
+    }
+    document.body.classList.add("event-still-locked");
+    els.eventStillModal.classList.remove("hidden");
+    await loadAuthImage(els.eventStillImg, url);
   }
 
   function escapeHtml(s) {
@@ -2613,6 +2672,12 @@
           renderPopoverCamera(door);
           if ((p.kind || "") === "grant" || p.grant_still_url) {
             renderFraudCompare(door);
+          }
+          if (p.event_still_url || p.event_id) {
+            // Still attached to a Last-5 row — refresh list.
+            api(`/api/doors/${encodeURIComponent(door.door_id)}/recent`)
+              .then((recent) => renderRecentEvents(door, recent.events || []))
+              .catch(() => {});
           }
         }
         patchDoorTile(door);
@@ -2993,6 +3058,22 @@
       state.liveDoorId = null;
     });
   }
+  if (els.eventStillClose) {
+    els.eventStillClose.addEventListener("click", () => closeEventStillPreview());
+  }
+  if (els.eventStillModal) {
+    // Locked: outside click / Esc do not dismiss — only ✕.
+    els.eventStillModal.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (els.eventStillModal && !els.eventStillModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   if (els.liveGoLive) {
     els.liveGoLive.addEventListener("click", () => {
       const door = state.liveDoorId ? state.doors.get(state.liveDoorId) : null;

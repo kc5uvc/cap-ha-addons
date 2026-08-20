@@ -677,6 +677,21 @@ def start_server(
                 self._send_bytes(200, raw, mime or "image/jpeg", extra_headers=extra)
                 return
 
+            if "/camera/event_still/" in path and path.startswith("/api/doors/"):
+                if not self._require_right("command_view"):
+                    return
+                # /api/doors/{door_id}/camera/event_still/{event_id}
+                mid = "/camera/event_still/"
+                idx = path.find(mid)
+                door_id = unquote(path[len("/api/doors/") : idx])
+                event_id = unquote(path[idx + len(mid) :])
+                raw, status, mime = command_api.get_event_still_bytes(door_id, event_id)
+                if status != 200 or not raw:
+                    self._send(status if status else 404, {"error": "No event still"})
+                    return
+                self._send_bytes(200, raw, mime or "image/jpeg")
+                return
+
             if path.startswith("/api/doors/") and path.endswith("/camera/grant_compare"):
                 if not self._require_right("command_view"):
                     return
