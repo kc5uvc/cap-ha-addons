@@ -2135,33 +2135,49 @@ class CommandApi:
             resp.read()
 
     def get_camera_snapshot_bytes(
-        self, door_id: str
+        self, door_id: str, *, max_age_s: float = 120.0
     ) -> Tuple[Optional[bytes], int, str]:
+        """
+        Serve door hot-cache JPEG. If missing or older than max_age_s, try a
+        fresh grab first so Command tiles/live don't stick on overnight frames
+        when the NVR was briefly unreachable.
+        """
         path = self._local_snapshot_path(door_id)
         if path.is_file():
-            return path.read_bytes(), 200, "image/jpeg"
-        # Force capture once
-        resp, status = self.capture_camera_snapshot(
-            door_id, upload=False, kind="on_demand"
+            try:
+                age = time.time() - float(path.stat().st_mtime)
+            except OSError:
+                age = 1e9
+            if age <= float(max_age_s):
+                try:
+                    return path.read_bytes(), 200, "image/jpeg"
+                except OSError:
+                    pass
+        # Stale or missing — refresh (capture writes hot-cache on success).
+        _resp, status = self.capture_camera_snapshot(
+            door_id, upload=False, kind="snapshot"
         )
-        if status != 200:
-            return None, status, "application/json"
         if path.is_file():
-            return path.read_bytes(), 200, "image/jpeg"
+            try:
+                return path.read_bytes(), 200, "image/jpeg"
+            except OSError:
+                pass
+        if status and status != 200:
+            return None, status, "application/json"
         return None, 404, "application/json"
 
     def camera_stream_generator(self, door_id: str):
         """
         Multipart MJPEG for Command / CAP live view.
         Prefer stored RTSP via ffmpeg; on Synology auth/path failure re-resolve
-        GetLiveViewPath once; else refreshing stills / single cached loop.
+        GetLiveViewPath once; else refreshing stills that keep retrying grabs.
+        Never lock onto a single overnight cached frame forever.
         """
         from edge.camera import (
             camera_config_from_door_row,
             grab_snapshot,
             mjpeg_from_rtsp,
             mjpeg_refreshing_stills,
-            mjpeg_single_frame_loop,
             refresh_synology_rtsp,
         )
 
@@ -2238,23 +2254,27 @@ class CommandApi:
                         file=sys.stderr,
                     )
 
-        def _grab():
-            return grab_snapshot(
+        path = self._local_snapshot_path(door_id)
+
+        def _grab_and_cache():
+            jpeg, detail = grab_snapshot(
                 provider, cfg, data_dir=self.data_dir, timeout=6.0
             )
+            if jpeg and jpeg[:2] == b"\xff\xd8":
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(jpeg)
+                except Exception:
+                    pass
+                return jpeg, detail
+            # Keep showing last hot-cache while we retry the NVR.
+            if path.is_file():
+                try:
+                    cached = path.read_bytes()
+                    if cached and cached[:2] == b"\xff\xd8":
+                        return cached, (detail or "cached") + ";stale_cache"
+                except Exception:
+                    pass
+            return None, detail
 
-        jpeg, _detail = _grab()
-        if jpeg:
-            # Soft live: refresh stills when possible (SS GetSnapshot / HTTP / HA).
-            return mjpeg_refreshing_stills(_grab, interval_s=1.0)
-        # Last resort: cached local still
-        path = self._local_snapshot_path(door_id)
-        if path.is_file():
-            try:
-                cached = path.read_bytes()
-                if cached and cached[:2] == b"\xff\xd8":
-                    return mjpeg_single_frame_loop(cached, interval_s=1.0)
-            except Exception:
-                pass
-        return None
-
+        return mjpeg_refreshing_stills(_grab_and_cache, interval_s=1.0)
