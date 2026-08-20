@@ -562,7 +562,7 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                     "verify_tls": bool(req.get("verify_tls", True)),
                     "try_loopback": False,
                 }
-                cams, detail, attempts = list_synology_cameras(cfg, timeout=8.0)
+                cams, detail, attempts = list_synology_cameras(cfg, timeout=15.0)
                 if detail == "ok":
                     ok = True
                     result = {
@@ -631,7 +631,7 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                             provider,
                             cfg or {},
                             data_dir=(state.data_dir if state is not None else None),
-                            timeout=8.0,
+                            timeout=15.0,
                         )
                         if not jpeg:
                             err = detail or "snapshot_failed"

@@ -545,8 +545,11 @@ def _synology_attempt_timeout(
     n = max(1, len(_synology_host_candidates(cfg)))
     if n <= 1:
         return max(1.5, float(timeout))
-    # Configured LAN HTTPS gets most of the budget (desktop curl ~1s is normal).
-    return max(1.2, min(float(timeout), 2.5))
+    # LAN HTTPS is the real path; HTTP :5000 is only a stall fallback.
+    # Cap used to be 2.5s — fine when DSM is warm, but cold login after a
+    # Synology reboot (Auth v6 then v3, urllib then curl) timed out from both
+    # Shop Pi and HAOSPi while the NVR web UI was already up.
+    return max(4.0, min(float(timeout), 12.0))
 
 def _is_timeout_detail(detail: str) -> bool:
     d = (detail or "").lower()
