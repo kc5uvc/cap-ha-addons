@@ -473,11 +473,7 @@ class CommandApi:
                 "is_lock": dtype in ("ZWAVE", "ZIGBEE") or bool(lock),
                 "camera_provider": cam_provider,
                 "has_camera": bool(cam_provider),
-                "camera_snapshot_url": (
-                    f"/api/doors/{door_id}/camera/snapshot"
-                    if cam_provider and self._local_snapshot_path(door_id).is_file()
-                    else None
-                ),
+                "camera_snapshot_url": self._door_snapshot_url(door_id, cam_provider),
             }
             st = statuses.get(door_id)
             if st:
@@ -1804,6 +1800,19 @@ class CommandApi:
 
         root = Path(self.data_dir or ".") / "camera_snapshots"
         return root / f"{door_id}.jpg"
+
+    def _door_snapshot_url(self, door_id: str, cam_provider) -> Optional[str]:
+        """Cache-busted still URL when a local JPEG exists (mtime in query)."""
+        if not cam_provider:
+            return None
+        path = self._local_snapshot_path(door_id)
+        if not path.is_file():
+            return None
+        try:
+            mtime = int(path.stat().st_mtime)
+        except OSError:
+            mtime = 0
+        return f"/api/doors/{door_id}/camera/snapshot?t={mtime}"
 
     def _local_grant_still_path(self, door_id: str):
         from pathlib import Path

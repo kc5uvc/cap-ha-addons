@@ -1317,6 +1317,57 @@
     );
   }
 
+  let tileCamRefreshBusy = false;
+  function snapshotUrlAgeMs(url) {
+    if (!url) return Infinity;
+    try {
+      const u = new URL(url, window.location.origin);
+      const t = u.searchParams.get("t") || u.searchParams.get("_");
+      if (!t) return Infinity;
+      const n = Number(t);
+      if (!Number.isFinite(n) || n <= 0) return Infinity;
+      // t is unix seconds from Edge mtime, or ms from Date.now() bust.
+      const ms = n > 1e12 ? n : n * 1000;
+      return Math.max(0, Date.now() - ms);
+    } catch (e) {
+      return Infinity;
+    }
+  }
+
+  async function refreshStaleTileCameras() {
+    if (tileCamRefreshBusy || !token()) return;
+    const staleMs = 10 * 60 * 1000;
+    const candidates = [...state.doors.values()].filter((d) => {
+      if (!d || (!d.has_camera && !d.camera_provider)) return false;
+      return snapshotUrlAgeMs(d.camera_snapshot_url) > staleMs;
+    });
+    if (!candidates.length) return;
+    tileCamRefreshBusy = true;
+    const batch = candidates.slice(0, 4);
+    try {
+      await Promise.all(
+        batch.map(async (d) => {
+          try {
+            await api(`/api/doors/${encodeURIComponent(d.door_id)}/camera/snapshot`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: "{}",
+            });
+            d._camBust = Date.now();
+            d.camera_snapshot_url =
+              `/api/doors/${encodeURIComponent(d.door_id)}/camera/snapshot?t=${d._camBust}`;
+            d.has_camera = true;
+            refreshTileCamera(d);
+          } catch (e) {
+            /* keep prior still */
+          }
+        })
+      );
+    } finally {
+      tileCamRefreshBusy = false;
+    }
+  }
+
   function placeDoorOnGrid(slotIndex, doorId) {
     const page = activePage();
     if (!page || page.type !== "grid") return;
@@ -1635,6 +1686,57 @@
         );
       }
     }
+    // Reload tile still when snapshot URL / bust token changed (door.camera SSE).
+    refreshTileCamera(door, tile);
+  }
+
+  function tileCameraUrl(door) {
+    const base =
+      (door && door.camera_snapshot_url) ||
+      (door
+        ? `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`
+        : "");
+    if (!base) return "";
+    const bust = door && door._camBust;
+    if (!bust) return base;
+    const join = base.includes("?") ? "&" : "?";
+    return `${base}${join}_=${encodeURIComponent(String(bust))}`;
+  }
+
+  function refreshTileCamera(door, tileEl) {
+    if (!door || (!door.has_camera && !door.camera_provider)) return;
+    const root = tileEl || (activePage()?.type === "map" ? els.mapMarkers : els.grid);
+    const tile =
+      tileEl && tileEl.classList && tileEl.classList.contains("door-tile")
+        ? tileEl
+        : root && root.querySelector(`.door-tile[data-door-id="${cssEscape(door.door_id)}"]`);
+    if (!tile) return;
+    let camImg = tile.querySelector(".tile-cam-img");
+    let camWrap = tile.querySelector(".tile-cam");
+    if (!camWrap && activePage()?.type !== "map") {
+      // Camera bound after tile was built — add strip.
+      const body = tile.querySelector(".tile-body");
+      const foot = tile.querySelector(".tile-foot");
+      if (body && foot) {
+        camWrap = document.createElement("div");
+        camWrap.className = "tile-cam";
+        camWrap.title = "Enlarge camera";
+        camWrap.innerHTML = `<img alt="" class="tile-cam-img" />`;
+        body.insertBefore(camWrap, foot);
+        camWrap.addEventListener("click", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          openCameraPreview(getDoor(door.door_id) || door, { live: false });
+        });
+        camImg = camWrap.querySelector(".tile-cam-img");
+      }
+    }
+    if (!camImg) return;
+    const url = tileCameraUrl(door);
+    if (!url) return;
+    if (camImg.dataset.loadedUrl === url) return;
+    camImg.dataset.loadedUrl = url;
+    loadAuthImage(camImg, url);
   }
 
   function buildTile(door, { mode }) {
@@ -1689,9 +1791,9 @@
     const camImg = tile.querySelector(".tile-cam-img");
     const camWrap = tile.querySelector(".tile-cam");
     if (camImg) {
-      const snap =
-        door.camera_snapshot_url ||
+      const snap = tileCameraUrl(door) ||
         `/api/doors/${encodeURIComponent(door.door_id)}/camera/snapshot`;
+      camImg.dataset.loadedUrl = snap;
       loadAuthImage(camImg, snap);
     }
     if (camWrap) {
@@ -2668,6 +2770,8 @@
       if (door) {
         door.camera_snapshot_url = p.snapshot_url || door.camera_snapshot_url;
         door.has_camera = true;
+        if (p.at != null) door._camBust = p.at;
+        else door._camBust = Date.now();
         if (state.popDoorId === door.door_id) {
           renderPopoverCamera(door);
           if ((p.kind || "") === "grant" || p.grant_still_url) {
