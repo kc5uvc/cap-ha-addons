@@ -2138,28 +2138,65 @@ class CommandApi:
         self, door_id: str, *, max_age_s: float = 120.0
     ) -> Tuple[Optional[bytes], int, str]:
         """
-        Serve door hot-cache JPEG. If missing or older than max_age_s, try a
-        fresh grab first so Command tiles/live don't stick on overnight frames
-        when the NVR was briefly unreachable.
+        Serve door hot-cache JPEG immediately when present.
+
+        Stale/missing: kick an async re-grab so tiles stay snappy even when the
+        NVR is slow or unreachable (Shop Pi → House Synology). Never block the
+        GET on a multi-second Synology timeout — that made Command hide thumbs.
         """
         path = self._local_snapshot_path(door_id)
+        cached: Optional[bytes] = None
+        age = 1e9
         if path.is_file():
             try:
                 age = time.time() - float(path.stat().st_mtime)
+                cached = path.read_bytes()
+                if not (cached and cached[:2] == b"\xff\xd8"):
+                    cached = None
             except OSError:
+                cached = None
                 age = 1e9
-            if age <= float(max_age_s):
-                try:
-                    return path.read_bytes(), 200, "image/jpeg"
-                except OSError:
-                    pass
-        # Stale or missing — refresh (capture writes hot-cache on success).
+
+        need_refresh = cached is None or age > float(max_age_s)
+        if need_refresh:
+            # Debounce: one in-flight refresh per door.
+            if not hasattr(self, "_still_refresh_inflight"):
+                self._still_refresh_inflight = set()
+            inflight = self._still_refresh_inflight
+            if door_id not in inflight:
+                inflight.add(door_id)
+
+                def _bg():
+                    try:
+                        self.capture_camera_snapshot(
+                            door_id, upload=True, kind="snapshot"
+                        )
+                    except Exception as e:
+                        print(
+                            f"[camera] bg still refresh failed door={door_id}: {e}",
+                            file=sys.stderr,
+                        )
+                    finally:
+                        try:
+                            inflight.discard(door_id)
+                        except Exception:
+                            pass
+
+                threading.Thread(
+                    target=_bg, daemon=True, name=f"still-ref-{door_id}"
+                ).start()
+
+        if cached is not None:
+            return cached, 200, "image/jpeg"
+        # No cache yet — one short blocking attempt so first paint can succeed.
         _resp, status = self.capture_camera_snapshot(
-            door_id, upload=False, kind="snapshot"
+            door_id, upload=True, kind="snapshot"
         )
         if path.is_file():
             try:
-                return path.read_bytes(), 200, "image/jpeg"
+                data = path.read_bytes()
+                if data and data[:2] == b"\xff\xd8":
+                    return data, 200, "image/jpeg"
             except OSError:
                 pass
         if status and status != 200:
@@ -2255,19 +2292,42 @@ class CommandApi:
                     )
 
         path = self._local_snapshot_path(door_id)
+        seed = {"used": False}
 
         def _grab_and_cache():
+            # First frame: serve hot-cache immediately so Live isn't blank/frozen
+            # for the duration of a dead Synology TCP timeout.
+            if not seed["used"] and path.is_file():
+                seed["used"] = True
+                try:
+                    cached = path.read_bytes()
+                    if cached and cached[:2] == b"\xff\xd8":
+                        return cached, "seed_cache"
+                except Exception:
+                    pass
+            seed["used"] = True
             jpeg, detail = grab_snapshot(
-                provider, cfg, data_dir=self.data_dir, timeout=6.0
+                provider, cfg, data_dir=self.data_dir, timeout=4.0
             )
             if jpeg and jpeg[:2] == b"\xff\xd8":
                 try:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(jpeg)
+                    at = time.time()
+                    self.hub.publish(
+                        "door.camera",
+                        {
+                            "door_id": door_id,
+                            "snapshot_url": (
+                                f"/api/doors/{door_id}/camera/snapshot?t={int(at)}"
+                            ),
+                            "kind": "live_refresh",
+                            "at": at,
+                        },
+                    )
                 except Exception:
                     pass
                 return jpeg, detail
-            # Keep showing last hot-cache while we retry the NVR.
             if path.is_file():
                 try:
                     cached = path.read_bytes()
