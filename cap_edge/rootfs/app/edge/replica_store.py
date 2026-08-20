@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -57,7 +57,14 @@ CREATE TABLE IF NOT EXISTS users (
     expiration_date TEXT,
     is_super_admin INTEGER,
     has_picture INTEGER,
-    ha_user_id TEXT
+    ha_user_id TEXT,
+    is_master_code INTEGER NOT NULL DEFAULT 0,
+    master_scope TEXT NOT NULL DEFAULT 'none'
+);
+CREATE TABLE IF NOT EXISTS user_master_sites (
+    user_id INTEGER NOT NULL,
+    site_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, site_id)
 );
 CREATE TABLE IF NOT EXISTS user_site_access (
     user_id INTEGER,
@@ -167,6 +174,7 @@ _TABLES = (
     "access_groups",
     "credentials",
     "user_site_access",
+    "user_master_sites",
     "users",
     "doors",
     "sites",
@@ -359,8 +367,8 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 user_id, customer_id, first_name, last_name, name, username,
                 password_hash, is_active, status_flag, primary_site_id,
                 effective_date, expiration_date, is_super_admin, has_picture,
-                ha_user_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ha_user_id, is_master_code, master_scope
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 u.get("user_id"),
@@ -383,8 +391,21 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 1 if u.get("has_picture") in (1, True, "1") else 0,
                 (str(u.get("ha_user_id")).strip() if u.get("ha_user_id") else None)
                 or None,
+                1 if u.get("is_master_code") in (1, True, "1") else 0,
+                str(u.get("master_scope") or "none"),
             ),
         )
+    for ums in payload.get("user_master_sites") or []:
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO user_master_sites(user_id, site_id)
+                VALUES(?,?)
+                """,
+                (int(ums["user_id"]), int(ums["site_id"])),
+            )
+        except (TypeError, ValueError, KeyError):
+            pass
     for r in payload.get("user_site_access") or []:
         perms = r.get("site_permissions") or {}
         if isinstance(perms, dict):
@@ -546,6 +567,10 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
                 e.get("status_flag"),
             ),
         )
+    pol = str(payload.get("master_code_policy") or "always").strip().lower()
+    if pol not in ("always", "degraded_only"):
+        pol = "always"
+    meta_set(conn, "master_code_policy", pol)
     rev = payload.get("revision")
     if rev is not None:
         meta_set(conn, "applied_revision", str(rev))

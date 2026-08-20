@@ -20,6 +20,7 @@ from credential_crypto import (  # noqa: E402
     hash_door_api_key,
     normalize_credential_value,
 )
+from master_access import should_grant_master_bypass  # noqa: E402
 
 
 def _person_name(user: Dict[str, Any]) -> str:
@@ -45,6 +46,42 @@ def _user_has_site(cur: SqliteParamCursor, user_id, site_id) -> bool:
         (user_id, site_id, site_id),
     )
     return bool(cur.fetchone())
+
+
+def _user_is_master_for_site(cur: SqliteParamCursor, user_row: Dict[str, Any], site_id) -> bool:
+    if not int(user_row.get("is_master_code") or 0):
+        return False
+    scope = str(user_row.get("master_scope") or "none").strip().lower()
+    if scope == "customer":
+        return True
+    if scope != "sites":
+        return False
+    try:
+        cur.execute(
+            """
+            SELECT 1 AS ok FROM user_master_sites
+            WHERE user_id = %s AND site_id = %s LIMIT 1
+            """,
+            (int(user_row["user_id"]), int(site_id)),
+        )
+        return bool(cur.fetchone())
+    except Exception:
+        return False
+
+
+def _master_policy(conn) -> str:
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", ("master_code_policy",)
+        ).fetchone()
+        if row:
+            val = row["value"] if hasattr(row, "keys") else row[0]
+            p = str(val or "always").strip().lower()
+            if p in ("always", "degraded_only"):
+                return p
+    except Exception:
+        pass
+    return "always"
 
 
 def check_access_local(
@@ -136,7 +173,9 @@ def check_access_local(
         """
         SELECT c.*, u.user_id, u.is_active AS user_active, u.status_flag AS user_status,
                u.first_name, u.last_name, u.name, u.username, u.customer_id,
-               u.effective_date, u.expiration_date
+               u.effective_date, u.expiration_date,
+               COALESCE(u.is_master_code, 0) AS is_master_code,
+               COALESCE(u.master_scope, 'none') AS master_scope
         FROM credentials c
         JOIN users u ON u.user_id = c.user_id
         WHERE c.cred_hash = %s AND u.customer_id = %s
@@ -166,8 +205,25 @@ def check_access_local(
         return deny("Credential disabled", user=_person_name(row))
     if (row.get("user_status") or "active") == "deleted" or not row.get("user_active"):
         return deny("User inactive", user=_person_name(row))
-    if not _user_has_site(cur, row["user_id"], site_id):
+
+    is_master_here = _user_is_master_for_site(cur, row, site_id)
+    if not _user_has_site(cur, row["user_id"], site_id) and not is_master_here:
         return deny("User not assigned to this site", user=_person_name(row))
+
+    if is_master_here:
+        policy = _master_policy(conn)
+        # Local Edge evaluation is the online path for Edge sites; treat as
+        # non-degraded unless a future uplink flag says otherwise.
+        if should_grant_master_bypass(policy=policy, degraded=False):
+            body = {
+                "access": True,
+                "granted": True,
+                "reason": "Master code",
+                "user": _person_name(row),
+                "user_id": row.get("user_id"),
+                "door_id": door_id,
+            }
+            return done(body, 200)
 
     granted, reason, _trace = evaluate_door_access(
         cur, row["user_id"], door["door_id"], site_timezone=site_tz
