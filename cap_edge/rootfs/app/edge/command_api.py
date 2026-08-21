@@ -1926,10 +1926,19 @@ class CommandApi:
             except Exception:
                 door_label = ""
         door_label = door_label or str(door_id)
-        if kind_l == "grant":
-            try:
-                from edge.image_stamp import grant_stamp_lines, stamp_jpeg
+        stamped = False
+        # Stamp entry/archive captures (grant, local unlock, etc.) — not bare thumbs.
+        try:
+            from edge.image_stamp import (
+                grant_stamp_lines,
+                should_stamp_kind,
+                stamp_jpeg,
+            )
 
+            do_stamp = should_stamp_kind(kind_l) or (
+                bool(str(event_id or "").strip()) and kind_l != "snapshot"
+            )
+            if do_stamp:
                 jpeg = stamp_jpeg(
                     jpeg,
                     lines=grant_stamp_lines(
@@ -1937,12 +1946,13 @@ class CommandApi:
                         door_name=str(door_label or ""),
                         user_id=user_id,
                         user_hint=user_hint or "",
-                        kind="grant",
+                        kind=kind_l,
                         at=at,
                     ),
                 )
-            except Exception as e:
-                print(f"[camera] stamp skipped door={door_id}: {e}", file=sys.stderr)
+                stamped = True
+        except Exception as e:
+            print(f"[camera] stamp skipped door={door_id}: {e}", file=sys.stderr)
         path = self._local_snapshot_path(door_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(jpeg)
@@ -1997,10 +2007,17 @@ class CommandApi:
             },
         )
         if upload:
+            stamped_flag = stamped
+
             def _bg_upload():
                 try:
                     self._upload_snapshot_to_cloud(
-                        door_id, jpeg, user_id=user_id, source=source, kind=kind_l
+                        door_id,
+                        jpeg,
+                        user_id=user_id,
+                        source=source,
+                        kind=kind_l,
+                        stamped=stamped_flag,
                     )
                 except Exception as e:
                     print(
@@ -2107,7 +2124,14 @@ class CommandApi:
         return f"/api/command/user_photos/{int(uid)}"
 
     def _upload_snapshot_to_cloud(
-        self, door_id: str, jpeg: bytes, *, user_id=None, source: str, kind: str
+        self,
+        door_id: str,
+        jpeg: bytes,
+        *,
+        user_id=None,
+        source: str,
+        kind: str,
+        stamped: bool = False,
     ) -> None:
         import ssl
         import urllib.request
@@ -2123,10 +2147,12 @@ class CommandApi:
             "X-CAP-Source": (source or "edge")[:64],
             "X-CAP-Kind": (kind or "snapshot")[:64],
         }
-        if (kind or "").strip().lower() == "grant":
+        if stamped or (kind or "").strip().lower() == "grant":
             headers["X-CAP-Stamped"] = "1"
         if user_id is not None:
             headers["X-CAP-User-Id"] = str(user_id)
+        # Actor label for Cloud soft-stamp fallback (when Edge stamp skipped).
+        # Prefer not to invent — leave empty; Edge normally stamps first.
         req = urllib.request.Request(url, data=jpeg, headers=headers, method="POST")
         ctx = None
         if getattr(self, "ssl_insecure", False):
