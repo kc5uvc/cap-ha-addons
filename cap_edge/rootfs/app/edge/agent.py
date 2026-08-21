@@ -592,6 +592,49 @@ def drain_edge_jobs(api_base: str, token: str, ssl_context, state=None) -> int:
                         )
                     except Exception:
                         pass
+            elif jtype == "ha_camera_list":
+                # List camera.* entities from the site HA bridge (LAN).
+                if state is None:
+                    err = "no_state"
+                else:
+                    try:
+                        from edge.ha.client import HaClient
+                        from edge.ha.config import load_ha_config
+                    except Exception as e:
+                        err = f"ha_import:{e}"[:160]
+                        HaClient = None  # type: ignore
+                        load_ha_config = None  # type: ignore
+                    if not err:
+                        ha_cfg = load_ha_config(state.data_dir)
+                        if not ha_cfg.ready_for_api():
+                            err = "ha_not_ready"
+                        else:
+                            client = HaClient(ha_cfg, timeout=12.0)
+                            raw_cams, status = client.list_camera_entities()
+                            if not (200 <= int(status or 0) < 300):
+                                err = f"ha_states_{status}"
+                            else:
+                                cams = []
+                                for c in raw_cams or []:
+                                    if not isinstance(c, dict):
+                                        continue
+                                    eid = str(c.get("entity_id") or "").strip()
+                                    if not eid.startswith("camera."):
+                                        continue
+                                    name = str(c.get("name") or eid).strip() or eid
+                                    cams.append(
+                                        {
+                                            "camera_id": eid,
+                                            "entity_id": eid,
+                                            "name": name[:128],
+                                        }
+                                    )
+                                ok = True
+                                result = {
+                                    "cameras": cams,
+                                    "count": len(cams),
+                                    "detail": "ok",
+                                }
             elif jtype == "camera_snapshot":
                 door_id = str(req.get("door_id") or "").strip()
                 if not door_id:
@@ -1550,6 +1593,22 @@ def main() -> int:
                 covers, cstatus = client.list_cover_entities()
                 if 200 <= int(cstatus or 0) < 300 and covers:
                     host_info["ha_covers"] = covers[:150]
+                try:
+                    cameras, cam_status = client.list_camera_entities()
+                    if 200 <= int(cam_status or 0) < 300 and cameras:
+                        host_info["ha_cameras"] = [
+                            {
+                                "entity_id": str(c.get("entity_id") or "").strip()[:128],
+                                "name": str(c.get("name") or "").strip()[:128],
+                            }
+                            for c in cameras
+                            if isinstance(c, dict)
+                            and str(c.get("entity_id") or "")
+                            .strip()
+                            .startswith("camera.")
+                        ][:150]
+                except Exception:
+                    pass
                 locks, cap_lock_ids, lstatus = client.list_lock_entities_with_meta()
                 if 200 <= int(lstatus or 0) < 300:
                     if locks:
@@ -1651,6 +1710,7 @@ def main() -> int:
                 host_info.get("ha_locks") is not None
                 or host_info.get("ha_users") is not None
                 or host_info.get("ha_covers") is not None
+                or host_info.get("ha_cameras") is not None
             )
         except Exception:
             pass
