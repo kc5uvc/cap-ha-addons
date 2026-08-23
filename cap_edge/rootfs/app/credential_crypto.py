@@ -149,13 +149,27 @@ def pin_code_fingerprint(raw) -> str:
     return hashlib.sha256(f"pin_fp|{value}".encode("utf-8")).hexdigest()[:32]
 
 
-def hash_local_master_pin(local_auth_key: str, raw_pin) -> str:
-    """Door-local master verifier: HMAC-SHA256(local_auth_key, pin).hex."""
+def hash_local_master_credential(local_auth_key: str, raw_value) -> str:
+    """Door-local master verifier: HMAC-SHA256(local_auth_key, raw).hex.
+
+    Used for PIN and tag (and later other short credentials). Same keyed hash
+    family — do not put bcrypt/argon2 on the unlock path.
+    """
     key = normalize_credential_value(local_auth_key)
-    pin = normalize_credential_value(raw_pin)
-    if not key or not pin:
-        raise ValueError("local_auth_key and pin required")
+    value = normalize_credential_value(raw_value)
+    if not key or not value:
+        raise ValueError("local_auth_key and credential value required")
     return hmac.new(
-        key.encode("utf-8"), pin.encode("utf-8"), hashlib.sha256
+        key.encode("utf-8"), value.encode("utf-8"), hashlib.sha256
     ).hexdigest()
+
+
+def hash_local_master_pin(local_auth_key: str, raw_pin) -> str:
+    """Alias for door-local master PIN hash (HMAC-SHA256)."""
+    return hash_local_master_credential(local_auth_key, raw_pin)
+
+
+def hash_local_master_tag(local_auth_key: str, raw_tag) -> str:
+    """Door-local master tag verifier (same HMAC as PIN, separate pack slot)."""
+    return hash_local_master_credential(local_auth_key, raw_tag)
 

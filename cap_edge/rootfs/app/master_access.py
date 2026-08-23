@@ -1,7 +1,7 @@
 """Door master codes: caps, scope checks, REX-class grant helpers."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple  # Tuple used by _master_cred_rows
 
 CUSTOMER_MASTER_CAP = 4
 SITE_MASTER_CAP = 4
@@ -314,23 +314,63 @@ def ensure_door_local_auth_key(cursor, door_id) -> Optional[str]:
     return key
 
 
+def _master_cred_rows(cursor, user_id: int, *, kinds: Tuple[str, ...]):
+    """Enabled credentials for a master user; prefers pin_wrapped when present."""
+    kind_list = [k.lower() for k in kinds]
+    ph = ",".join(["%s"] * len(kind_list))
+    try:
+        cursor.execute(
+            f"""
+            SELECT cred_hash, pin_wrapped, display_hint, is_enabled, cred_type
+            FROM credentials
+            WHERE user_id = %s
+              AND LOWER(COALESCE(cred_type, '')) IN ({ph})
+              AND COALESCE(is_enabled, 1) = 1
+            LIMIT 8
+            """,
+            tuple([int(user_id)] + kind_list),
+        )
+        return list(cursor.fetchall() or [])
+    except Exception:
+        try:
+            cursor.execute(
+                f"""
+                SELECT cred_hash, display_hint, is_enabled, cred_type
+                FROM credentials
+                WHERE user_id = %s
+                  AND LOWER(COALESCE(cred_type, '')) IN ({ph})
+                  AND COALESCE(is_enabled, 1) = 1
+                LIMIT 8
+                """,
+                tuple([int(user_id)] + kind_list),
+            )
+            return list(cursor.fetchall() or [])
+        except Exception:
+            return []
+
+
 def build_door_master_pack(cursor, door_id) -> Dict[str, Any]:
     """
     Runtime-config fragment for ESP32 offline masters.
-    Hashes only — PINs come from pin_wrapped unwrap on the server.
+    Hashes only — raw PIN/tag come from pin_wrapped unwrap on the server.
+    Schema 2 adds tags[] alongside pins[].
     """
     from credential_crypto import (
         credential_display_hint,
         hash_local_master_pin,
+        hash_local_master_tag,
         unwrap_pin,
     )
 
     empty = {
-        "schema": 1,
+        "schema": 2,
         "policy": "always",
         "local_auth_key": "",
         "pins": [],
+        "tags": [],
         "count": 0,
+        "pin_count": 0,
+        "tag_count": 0,
     }
     cursor.execute(
         """
@@ -356,74 +396,87 @@ def build_door_master_pack(cursor, door_id) -> Dict[str, Any]:
 
     masters = list_site_masters(cursor, site_id)
     pins = []
-    seen_hashes = set()
-    for m in masters:
-        uid = m.get("user_id")
+    tags = []
+    seen_pin_hashes = set()
+    seen_tag_hashes = set()
+    pin_cap = CUSTOMER_MASTER_CAP + SITE_MASTER_CAP
+    tag_cap = CUSTOMER_MASTER_CAP + SITE_MASTER_CAP
+
+    for mrow in masters:
+        uid = mrow.get("user_id")
         if uid is None:
             continue
-        if not int(m.get("is_active", 1) or 1):
+        if not int(mrow.get("is_active", 1) or 1):
             continue
-        try:
-            cursor.execute(
-                """
-                SELECT cred_hash, pin_wrapped, display_hint, is_enabled
-                FROM credentials
-                WHERE user_id = %s
-                  AND LOWER(COALESCE(cred_type, '')) IN ('pin', 'pincode', 'code')
-                  AND COALESCE(is_enabled, 1) = 1
-                LIMIT 4
-                """,
-                (int(uid),),
-            )
-        except Exception:
-            try:
-                cursor.execute(
-                    """
-                    SELECT cred_hash, display_hint, is_enabled
-                    FROM credentials
-                    WHERE user_id = %s
-                      AND LOWER(COALESCE(cred_type, '')) IN ('pin', 'pincode', 'code')
-                      AND COALESCE(is_enabled, 1) = 1
-                    LIMIT 4
-                    """,
-                    (int(uid),),
+
+        if len(pins) < pin_cap:
+            for crow in _master_cred_rows(
+                cursor, int(uid), kinds=("pin", "pincode", "code")
+            ):
+                wrapped = crow.get("pin_wrapped")
+                if not wrapped:
+                    continue
+                try:
+                    pin = unwrap_pin(wrapped)
+                except Exception:
+                    continue
+                try:
+                    h = hash_local_master_pin(local_key, pin)
+                except Exception:
+                    continue
+                if h in seen_pin_hashes:
+                    continue
+                seen_pin_hashes.add(h)
+                pins.append(
+                    {
+                        "h": h,
+                        "hint": crow.get("display_hint")
+                        or credential_display_hint(pin, "pin"),
+                        "user_id": int(uid),
+                    }
                 )
-            except Exception:
-                continue
-        for crow in cursor.fetchall() or []:
-            wrapped = crow.get("pin_wrapped")
-            if not wrapped:
-                continue
-            try:
-                pin = unwrap_pin(wrapped)
-            except Exception:
-                continue
-            try:
-                h = hash_local_master_pin(local_key, pin)
-            except Exception:
-                continue
-            if h in seen_hashes:
-                continue
-            seen_hashes.add(h)
-            pins.append(
-                {
-                    "h": h,
-                    "hint": crow.get("display_hint")
-                    or credential_display_hint(pin, "pin"),
-                    "user_id": int(uid),
-                }
-            )
-            if len(pins) >= (CUSTOMER_MASTER_CAP + SITE_MASTER_CAP):
-                break
-        if len(pins) >= (CUSTOMER_MASTER_CAP + SITE_MASTER_CAP):
-            break
+                if len(pins) >= pin_cap:
+                    break
+
+        if len(tags) < tag_cap:
+            for crow in _master_cred_rows(
+                cursor, int(uid), kinds=("tag", "badge", "card", "rfid")
+            ):
+                wrapped = crow.get("pin_wrapped")
+                if not wrapped:
+                    # Existing tags minted before wrap-on-insert need re-add.
+                    continue
+                try:
+                    raw_tag = unwrap_pin(wrapped)
+                except Exception:
+                    continue
+                try:
+                    h = hash_local_master_tag(local_key, raw_tag)
+                except Exception:
+                    continue
+                if h in seen_tag_hashes:
+                    continue
+                seen_tag_hashes.add(h)
+                tags.append(
+                    {
+                        "h": h,
+                        "hint": crow.get("display_hint")
+                        or credential_display_hint(raw_tag, "tag"),
+                        "user_id": int(uid),
+                    }
+                )
+                if len(tags) >= tag_cap:
+                    break
 
     return {
-        "schema": 1,
+        "schema": 2,
         "policy": policy,
         "local_auth_key": local_key,
         "pins": pins,
-        "count": len(pins),
+        "tags": tags,
+        "count": len(pins) + len(tags),
+        "pin_count": len(pins),
+        "tag_count": len(tags),
         "customer_id": customer_id,
         "site_id": site_id,
     }
