@@ -9,5 +9,6 @@ Use after installing the Supervisor add-on from `integrations/homeassistant/addo
 5. [ ] Configure Door: map House Z-Wave `lock.*` (+ optional contact) → Command Unlock/Lock / open-closed.
 6. [ ] **PIN sync:** re-enter any PIN that shows “(not syncable)” in Admin; Command door → **Sync PINs to lock**; then **Audit lock slots** (expect Audit 100%); on drift use **Reprogram lock PINs**. Confirm slots 2+ on the lock (KeyMaster must not own CAP slots).
 7. [ ] Confirm Shop Pi still phones home / Shop doors unchanged (separate `hardware_id` + site).
+8. [ ] **Companion ACL:** link each HA person → CAP user (**Home Assistant user ID** in Admin). Confirm Companion unlock uses **`lock.cap_*`** only. Test outside schedule window → unlock denied (same as badge/PIN).
 
 Pairing API: `GET /api/support/pair` (full token only via Ingress `X-Hass-Source` or Bearer).

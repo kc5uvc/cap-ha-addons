@@ -64,6 +64,7 @@ Commit the updated `cap_edge/rootfs/` (or sync on the HA box before Install).
    - Edge URL: `http://cap-edge:8080` (HAOS) or `http://<ha-lan-ip>:8080`
    - Paste token → continue → paste HA **long-lived access token** (existing Config Flow).
 7. Map House doors in CAP Configure Door (locks / covers / contacts).
+8. **Companion unlock + schedules (required):** For each person who unlocks from the HA app, CAP Admin → Users → set **Home Assistant user ID** (HA People UUID). In HA, use **`lock.cap_*`** on dashboards / Companion — not the native Z-Wave lock (CAP hides it when mapped). Companion unlock then runs the **same CAP schedules and groups** as badge/PIN (Edge **0.7.74+**, `cap_access` **0.5.0+**). Example: user denied a door after 9 PM → Companion unlock at 9:01 PM is denied. See [`README.md`](../../README.md) § Companion app unlock and CAP schedules.
 
 Command UI: `http://<ha-host>:8080/command/`.
 
