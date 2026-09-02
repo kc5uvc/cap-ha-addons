@@ -30,8 +30,11 @@ from edge.ha.locks import lock_entity_for_door
 _FIRST_USER_SLOT = FIRST_USER_SLOT
 _MAX_SLOT = MAX_USER_SLOT
 _HA_USERCODE_TIMEOUT_S = 45.0
-# Schlage-class locks drop back-to-back usercode CC commands; pause between sets.
+# Yale/Schlage drop back-to-back usercode CC commands; pause between sets.
 _USERCODE_CMD_GAP_S = 2.0
+_USERCODE_REFRESH_GAP_S = 0.5
+# User Code command class (Z-Wave).
+_USER_CODE_CC = 99
 
 
 def _is_cap_proxy_lock(entity: str) -> bool:
@@ -40,8 +43,94 @@ def _is_cap_proxy_lock(entity: str) -> bool:
     return eid.startswith("lock.cap_")
 
 
-def _usercode_pause() -> None:
-    time.sleep(_USERCODE_CMD_GAP_S)
+def _usercode_pause(seconds: Optional[float] = None) -> None:
+    time.sleep(_USERCODE_CMD_GAP_S if seconds is None else float(seconds))
+
+
+def _lock_entity_alive(ha: HaClient, entity: str) -> Tuple[bool, str]:
+    """KeyMaster-style gate: refuse usercode ops when HA lock is unavailable/dead."""
+    try:
+        body, status = ha.get_state(entity)
+    except Exception as exc:
+        return False, f"ha_state_error:{str(exc)[:80]}"
+    if not (200 <= int(status or 0) < 300):
+        return False, f"ha_state_http_{int(status or 0)}"
+    if not isinstance(body, dict):
+        return False, "ha_state_empty"
+    state = str(body.get("state") or "").strip().lower()
+    if state in ("unavailable", "unknown", ""):
+        return False, f"ha_lock_{state or 'empty'}"
+    return True, state
+
+
+def _refresh_slot_from_node(
+    ha: HaClient, entity: str, slot: int
+) -> Tuple[Dict[int, Dict[str, Any]], Optional[str]]:
+    """Live User Code CC get for one slot, then parse (KeyMaster get_from_node)."""
+    try:
+        if hasattr(ha, "refresh_lock_usercode_slot"):
+            body, status = ha.refresh_lock_usercode_slot(entity, int(slot))
+        else:
+            if hasattr(ha, "invoke_cc_api"):
+                ha.invoke_cc_api(
+                    entity,
+                    command_class=_USER_CODE_CC,
+                    method_name="get",
+                    parameters=[int(slot)],
+                )
+            body, status = ha.get_lock_usercode(entity, int(slot))
+    except Exception as exc:
+        return {}, f"refresh slot {slot}: {str(exc)[:100]}"
+    if not (200 <= int(status or 0) < 300):
+        return {}, _ha_err_hint(body, status, f"refresh slot {slot}")
+    try:
+        slots = _parse_ha_lock_usercodes(body, entity)
+    except Exception as exc:
+        return {}, f"refresh parse: {str(exc)[:100]}"
+    return slots, None
+
+
+def _verify_slot_fingerprint(
+    ha: HaClient, entity: str, slot: int, expect_fp: Optional[str]
+) -> Tuple[bool, Optional[str]]:
+    """After set: live-refresh slot and compare fingerprint (None = expect empty)."""
+    _usercode_pause(_USERCODE_REFRESH_GAP_S)
+    slots, err = _refresh_slot_from_node(ha, entity, slot)
+    if err:
+        return False, err
+    actual = slots.get(int(slot)) or {}
+    if expect_fp is None:
+        if actual.get("in_use") and actual.get("code_fp"):
+            return False, "slot_still_occupied"
+        return True, None
+    if not actual.get("in_use"):
+        return False, "slot_empty_after_set"
+    if actual.get("code_fp") != expect_fp:
+        return False, "slot_fp_mismatch"
+    return True, None
+
+
+def _live_refresh_expected_slots(
+    ha: HaClient, entity: str, slots: List[int]
+) -> Tuple[Dict[int, Dict[str, Any]], Optional[str], int]:
+    """Refresh listed slots from the node, then return a full get_lock_usercode map."""
+    for slot in slots:
+        if slot < _FIRST_USER_SLOT and slot != 1:
+            continue
+        if slot > _MAX_SLOT:
+            continue
+        try:
+            if hasattr(ha, "invoke_cc_api"):
+                ha.invoke_cc_api(
+                    entity,
+                    command_class=_USER_CODE_CC,
+                    method_name="get",
+                    parameters=[int(slot)],
+                )
+            _usercode_pause(_USERCODE_REFRESH_GAP_S)
+        except Exception:
+            pass
+    return read_lock_usercode_slots(ha, entity)
 
 
 def load_edge_pepper(data_dir) -> Optional[bytes]:
@@ -592,16 +681,16 @@ def audit_door_usercodes(
         return result
 
     ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
-    lock_slots, ha_err, ha_status = read_lock_usercode_slots(ha, entity)
-    if ha_err:
-        result["error"] = ha_err
-        result["ha_status"] = ha_status
+    if _is_cap_proxy_lock(entity):
+        result["error"] = "cap_access_proxy_lock"
         return result
-    if not lock_slots and ha_status == 200:
-        result["error"] = "get_lock_usercode_empty"
+    alive, alive_detail = _lock_entity_alive(ha, entity)
+    result["ha_lock_state"] = alive_detail
+    if not alive:
+        result["error"] = "ha_lock_unavailable"
         result["note"] = (
-            "HA returned no slots — update Home Assistant / Z-Wave JS "
-            "or confirm zwave_js.get_lock_usercode is available."
+            f"Lock entity not ready ({alive_detail}) — Z-Wave node may be Dead; "
+            "wake the lock / re-interview, then Check again."
         )
         return result
 
@@ -624,6 +713,24 @@ def audit_door_usercodes(
             )
             continue
         expected_slots[int(slot)] = {"user_id": uid, "code_fp": want["code_fp"]}
+
+    # Live-refresh expected slots (+ slot 1 for duplicate detect) before compare.
+    refresh_list = sorted(set(expected_slots.keys()) | {1})
+    lock_slots, ha_err, ha_status = _live_refresh_expected_slots(
+        ha, entity, refresh_list
+    )
+    result["live_refresh"] = True
+    if ha_err:
+        result["error"] = ha_err
+        result["ha_status"] = ha_status
+        return result
+    if not lock_slots and ha_status == 200:
+        result["error"] = "get_lock_usercode_empty"
+        result["note"] = (
+            "HA returned no slots after live refresh — update Z-Wave JS / "
+            "re-interview the lock, or confirm User Code CC is present."
+        )
+        return result
 
     matched = mismatched = missing = unverifiable = blocked_by_slot_1 = 0
     fp1 = _slot1_fingerprint(lock_slots)
@@ -703,11 +810,13 @@ def audit_door_usercodes(
             entry["hint"] = "needs site slot on cloud replica — phone-home after migration 054"
         elif status == "blocked_by_slot_1":
             entry["hint"] = (
-                "PIN stuck in slot 1; Schlage clear often fails — delete on keypad "
-                "(programming code), then set site slot via overwrite"
+                "PIN stuck in slot 1; Z-Wave clear often fails on Yale/Schlage — "
+                "delete on keypad (programming code), then overwrite site slot"
             )
         elif status == "missing_on_lock":
-            entry["hint"] = "CAP set may have failed or HA readback stale — keypad-test"
+            entry["hint"] = (
+                "CAP set failed verify or lock offline — wake lock, Check with live refresh"
+            )
         result["users"].append(entry)
 
     problems = (
@@ -771,6 +880,16 @@ def reconcile_door_usercodes(
         summary["error"] = "ha_not_ready"
         return summary
     ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
+    alive, alive_detail = _lock_entity_alive(ha, entity)
+    summary["ha_lock_state"] = alive_detail
+    if not alive:
+        summary["errors"] += 1
+        summary["error"] = "ha_lock_unavailable"
+        summary["skipped"] = "ha_lock_unavailable"
+        summary["last_error"] = (
+            f"Lock not ready ({alive_detail}) — refuse usercode writes while Dead/unavailable"
+        )
+        return summary
     site_id = door.get("site_id")
     site_tz = _site_tz(conn, site_id)
     site_slots = _load_site_slots(conn, site_id)
@@ -793,8 +912,8 @@ def reconcile_door_usercodes(
     summary["ha_lock_entity_id"] = entity
 
     if rewrite_lock:
-        # Do NOT bulk-clear: Schlage clear_lock_usercode often returns 200 while
-        # leaving codes on the lock; set_lock_usercode overwrites occupied slots.
+        # Do NOT bulk-clear: Yale/Schlage clear often returns 200 while leaving
+        # codes; set_lock_usercode overwrites occupied slots.
         sync_state = {}
         summary["rewrite_mode"] = "set_overwrite"
         lock_slots, _, _ = read_lock_usercode_slots(ha, entity)
@@ -807,6 +926,9 @@ def reconcile_door_usercodes(
         elif err1:
             summary["slot1_clear_error"] = err1
 
+    summary["verified"] = 0
+    summary["verify_failed"] = 0
+
     for uid, slot in sorted(site_slots.items()):
         if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
             continue
@@ -816,8 +938,25 @@ def reconcile_door_usercodes(
             body, status = ha.clear_lock_usercode(entity, slot)
             ok = 200 <= int(status or 0) < 300
             if ok:
-                _delete_door_sync(conn, door_id, uid)
-                summary["cleared"] += 1
+                # Yale clear often no-ops — verify empty when possible.
+                verified, verr = _verify_slot_fingerprint(ha, entity, slot, None)
+                if verified:
+                    _delete_door_sync(conn, door_id, uid)
+                    summary["cleared"] += 1
+                    summary["verified"] += 1
+                else:
+                    summary["errors"] += 1
+                    summary["verify_failed"] += 1
+                    summary["last_error"] = verr or "clear_unverified"
+                    _upsert_door_sync(
+                        conn,
+                        door_id=door_id,
+                        user_id=uid,
+                        cred_hash=(prev or {}).get("cred_hash"),
+                        code_fp=(prev or {}).get("code_fp"),
+                        ok=False,
+                        error=summary["last_error"],
+                    )
             else:
                 err = _ha_err_hint(body, status, "clear")
                 _upsert_door_sync(
@@ -849,6 +988,15 @@ def reconcile_door_usercodes(
         body, status = ha.set_lock_usercode(entity, slot, pin)
         ok = 200 <= int(status or 0) < 300
         err = None if ok else _ha_err_hint(body, status, "set")
+        verified = False
+        if ok:
+            verified, verr = _verify_slot_fingerprint(ha, entity, slot, fp)
+            if not verified:
+                ok = False
+                err = verr or "set_unverified"
+                summary["verify_failed"] += 1
+            else:
+                summary["verified"] += 1
         _upsert_door_sync(
             conn,
             door_id=door_id,

@@ -533,7 +533,28 @@ class LockTelemetryService:
                     if isinstance(old, dict)
                     else ""
                 )
-                if new_st == "unlocked" and old_st == "locked":
+                deadish = ("unavailable", "unknown", "")
+                was_dead = old_st in deadish
+                now_dead = new_st in deadish
+                if now_dead and not was_dead:
+                    self._emit_access(
+                        door_id,
+                        granted=False,
+                        reason=f"HA lock offline ({eid})",
+                        kind="ha_lock_offline",
+                        user_id=None,
+                        user_hint="Z-Wave node unavailable",
+                    )
+                elif was_dead and not now_dead and new_st:
+                    self._emit_access(
+                        door_id,
+                        granted=True,
+                        reason=f"HA lock back online ({eid})",
+                        kind="ha_lock_online",
+                        user_id=None,
+                        user_hint="Z-Wave",
+                    )
+                elif new_st == "unlocked" and old_st == "locked":
                     if not self._recently_emitted(door_id):
                         self._emit_access(
                             door_id,
@@ -620,7 +641,11 @@ class LockTelemetryService:
             "reason": reason[:200],
             "user_id": user_id,
             "user_hint": user_hint,
-            "source": "Z-Wave keypad",
+            "source": (
+                "Z-Wave HA"
+                if kind in ("ha_lock_offline", "ha_lock_online")
+                else "Z-Wave keypad"
+            ),
             "duration_ms": 0,
             "customer_id": customer_id,
             "site_id": site_id,
@@ -629,10 +654,19 @@ class LockTelemetryService:
                 "PIN"
                 if kind in ("keypad_unlock", "keypad_deny", "keypad_lock")
                 else "Remote"
-                if kind == "lock_activity"
+                if kind
+                in (
+                    "lock_activity",
+                    "ha_lock_offline",
+                    "ha_lock_online",
+                )
                 else "Tag"
             ),
-            "badge": "denied" if not granted and kind == "keypad_deny" else None,
+            "badge": (
+                "denied"
+                if not granted and kind in ("keypad_deny", "ha_lock_offline")
+                else None
+            ),
         }
         self._recent_emit[str(door_id)] = time.monotonic()
         try:

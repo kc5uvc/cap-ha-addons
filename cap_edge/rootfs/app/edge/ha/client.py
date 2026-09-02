@@ -529,3 +529,36 @@ class HaClient:
             data,
             return_response=True,
         )
+
+    def invoke_cc_api(
+        self,
+        entity_id: str,
+        *,
+        command_class: int,
+        method_name: str,
+        parameters: Optional[List[Any]] = None,
+    ) -> Tuple[Dict[str, Any], int]:
+        """HA zwave_js.invoke_cc_api — e.g. User Code CC99 get for live slot refresh."""
+        data: Dict[str, Any] = {
+            "entity_id": (entity_id or "").strip(),
+            "command_class": int(command_class),
+            "method_name": str(method_name),
+        }
+        if parameters is not None:
+            data["parameters"] = list(parameters)
+        return self.call_service("zwave_js", "invoke_cc_api", data)
+
+    def refresh_lock_usercode_slot(
+        self, entity_id: str, code_slot: int
+    ) -> Tuple[Dict[str, Any], int]:
+        """Force User Code CC get for one slot, then return get_lock_usercode for that slot.
+
+        KeyMaster-style live read — avoids HA's cached usercode values.
+        """
+        self.invoke_cc_api(
+            entity_id,
+            command_class=99,
+            method_name="get",
+            parameters=[int(code_slot)],
+        )
+        return self.get_lock_usercode(entity_id, int(code_slot))
