@@ -164,7 +164,7 @@
         <p id="popPinsHint" class="muted hidden" style="margin:0;font-size:0.75rem;">
           <strong>Check</strong> reads the lock and reports match % vs CAP.
           <strong>Push</strong> writes only slots CAP thinks need updating.
-          <strong>Force rewrite</strong> overwrites all CAP-managed slots after a failed check (master / slot 1 untouched).
+          <strong>Force rewrite</strong> overwrites all CAP-managed slots via set (Schlage clear often no-ops; master / slot 1 untouched).
         </p>
         <label class="toggle" id="denyAllLabel">
           <span>Deny all access</span>

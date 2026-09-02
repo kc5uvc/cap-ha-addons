@@ -348,7 +348,7 @@
       }
       if (a.blocked_by_slot_1) {
         lines.push(
-          `Blocked by slot 1 duplicate: ${a.blocked_by_slot_1} (Force rewrite clears slot 1 when it matches CAP)`
+          `Blocked by slot 1 duplicate: ${a.blocked_by_slot_1} (delete on keypad with programming code — Z-Wave clear often fails on Schlage)`
         );
       }
       const problems = (a.users || []).filter(
@@ -369,9 +369,11 @@
       const bits = [];
       if (r.set) bits.push(`set ${r.set}`);
       if (r.cleared) bits.push(`cleared ${r.cleared}`);
+      if (r.rewrite_mode === "set_overwrite") bits.push("overwrite mode (no bulk clear)");
       if (r.rewrite_cleared) bits.push(`cleared ${r.rewrite_cleared} slots first`);
       if (r.slot1_cleared) bits.push(`cleared slot 1 duplicate`);
       if (r.slot1_clear_error) bits.push(`slot 1 clear failed: ${String(r.slot1_clear_error).slice(0, 80)}`);
+      if (r.ha_lock_entity_id) bits.push(`entity ${r.ha_lock_entity_id}`);
       if (r.errors) bits.push(`errors ${r.errors}`);
       if (r.no_site_slot) bits.push(`${r.no_site_slot} skipped (no site slot)`);
       if (r.last_error) bits.push(String(r.last_error).slice(0, 120));

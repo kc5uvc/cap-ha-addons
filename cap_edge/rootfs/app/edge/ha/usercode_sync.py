@@ -30,6 +30,18 @@ from edge.ha.locks import lock_entity_for_door
 _FIRST_USER_SLOT = FIRST_USER_SLOT
 _MAX_SLOT = MAX_USER_SLOT
 _HA_USERCODE_TIMEOUT_S = 45.0
+# Schlage-class locks drop back-to-back usercode CC commands; pause between sets.
+_USERCODE_CMD_GAP_S = 2.0
+
+
+def _is_cap_proxy_lock(entity: str) -> bool:
+    """CapDoorLock has no keypad — never run usercode set/clear on it."""
+    eid = (entity or "").strip().lower()
+    return eid.startswith("lock.cap_")
+
+
+def _usercode_pause() -> None:
+    time.sleep(_USERCODE_CMD_GAP_S)
 
 
 def load_edge_pepper(data_dir) -> Optional[bytes]:
@@ -332,12 +344,18 @@ def _ha_err_hint(body: Any, status: int, action: str) -> str:
 
 
 def _clear_cap_managed_slots(ha: HaClient, entity: str) -> int:
-    """Clear slots 2–30 on the lock (never slot 1). Returns clear attempt count."""
+    """Clear slots 2–30 (never slot 1). Prefer set-overwrite on Schlage — clear often no-ops.
+
+    Kept for deny-all / out-of-window paths. Force rewrite does **not** call this
+    (Shop patio: set_lock_usercode sticks; clear_lock_usercode returns 200 but
+    leaves the code on the lock).
+    """
     cleared = 0
     for slot in range(_FIRST_USER_SLOT, _MAX_SLOT + 1):
         body, status = ha.clear_lock_usercode(entity, slot)
         if 200 <= int(status or 0) < 300:
             cleared += 1
+        _usercode_pause()
     return cleared
 
 
@@ -684,7 +702,10 @@ def audit_door_usercodes(
         if status == "no_site_slot":
             entry["hint"] = "needs site slot on cloud replica — phone-home after migration 054"
         elif status == "blocked_by_slot_1":
-            entry["hint"] = "PIN stuck in slot 1; Force rewrite tries to clear slot 1 when it matches CAP"
+            entry["hint"] = (
+                "PIN stuck in slot 1; Schlage clear often fails — delete on keypad "
+                "(programming code), then set site slot via overwrite"
+            )
         elif status == "missing_on_lock":
             entry["hint"] = "CAP set may have failed or HA readback stale — keypad-test"
         result["users"].append(entry)
@@ -715,7 +736,8 @@ def reconcile_door_usercodes(
 ) -> Dict[str, Any]:
     """Sync site-owned slots to one lock. Never writes slot 1.
 
-    rewrite_lock: clear slots 2–30 on the lock first (Force rewrite entire lock).
+    rewrite_lock: Force rewrite — re-set every in-window PIN via overwrite
+    (Schlage clear often no-ops; do not bulk-clear first).
     force: re-set in-window PINs even when local sync state looks OK.
     """
     door_id = str(door["door_id"])
@@ -733,6 +755,11 @@ def reconcile_door_usercodes(
         "rewrite_lock": bool(rewrite_lock),
     }
     if not entity.lower().startswith("lock."):
+        return summary
+    if _is_cap_proxy_lock(entity):
+        summary["errors"] += 1
+        summary["error"] = "cap_access_proxy_lock"
+        summary["skipped"] = "cap_access_proxy_lock"
         return summary
     if dtype == "ZIGBEE":
         summary["skipped"] = "zigbee_usercode_not_supported"
@@ -763,16 +790,20 @@ def reconcile_door_usercodes(
         desired = _desired_pin_users(conn, door_id, site_tz, pepper)
 
     summary["no_site_slot"] = sum(1 for uid in desired if uid not in site_slots)
+    summary["ha_lock_entity_id"] = entity
 
     if rewrite_lock:
-        summary["rewrite_cleared"] = _clear_cap_managed_slots(ha, entity)
+        # Do NOT bulk-clear: Schlage clear_lock_usercode often returns 200 while
+        # leaving codes on the lock; set_lock_usercode overwrites occupied slots.
         sync_state = {}
+        summary["rewrite_mode"] = "set_overwrite"
         lock_slots, _, _ = read_lock_usercode_slots(ha, entity)
         cleared1, err1 = _relocate_cap_pin_off_slot_1(
             ha, entity, lock_slots, desired, site_slots
         )
         if cleared1:
             summary["slot1_cleared"] = cleared1
+            _usercode_pause()
         elif err1:
             summary["slot1_clear_error"] = err1
 
@@ -800,6 +831,7 @@ def reconcile_door_usercodes(
                 )
                 summary["errors"] += 1
                 summary["last_error"] = err
+            _usercode_pause()
             continue
 
         pin = want["pin"]
@@ -831,6 +863,7 @@ def reconcile_door_usercodes(
         else:
             summary["errors"] += 1
             summary["last_error"] = err
+        _usercode_pause()
 
     return summary
 
