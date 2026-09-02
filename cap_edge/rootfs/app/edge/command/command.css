@@ -226,7 +226,7 @@ button, input, select { font: inherit; }
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 100;
   display: grid;
   place-items: center;
   padding: 1.25rem;
@@ -285,6 +285,17 @@ button, input, select { font: inherit; }
 }
 .busy-card {
   text-align: center;
+  width: min(480px, 100%);
+  max-height: min(88vh, 720px);
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 1rem;
+}
+.busy-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 0.15rem;
 }
 .busy-card h2 {
   margin-bottom: 0.5rem;
@@ -309,17 +320,24 @@ button, input, select { font: inherit; }
   border-radius: 10px;
   background: var(--bg);
   border: 1px solid var(--line);
+  font: inherit;
   font-size: 0.88rem;
   line-height: 1.45;
   text-align: left;
   white-space: pre-wrap;
+  word-break: break-word;
+  max-height: none;
+  overflow: visible;
 }
 .busy-result.ok { border-color: rgba(61, 184, 201, 0.35); }
 .busy-result.warn { border-color: rgba(230, 196, 72, 0.45); }
 .busy-result.bad { border-color: rgba(230, 96, 96, 0.45); }
 .busy-actions {
   justify-content: center;
-  margin-top: 1.1rem;
+  margin-top: 1rem;
+  flex: 0 0 auto;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--line);
 }
 @keyframes busy-spin {
   to { transform: rotate(360deg); }

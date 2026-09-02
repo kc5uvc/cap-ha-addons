@@ -8,7 +8,7 @@
   <link rel="icon" href="brand/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="brand/favicon-32.png" sizes="32x32" />
   <link rel="apple-touch-icon" href="brand/favicon.png" />
-  <link rel="stylesheet" href="command.css?v=0.7.124" /></head>
+  <link rel="stylesheet" href="command.css?v=0.7.125" /></head>
 <body>
   <div id="gate" class="gate">
     <div class="gate-card">
@@ -243,15 +243,18 @@
 
   <div id="busyModal" class="modal hidden" hidden role="dialog" aria-modal="true" aria-labelledby="busyTitle">
     <div class="modal-card busy-card">
-      <div id="busySpinner" class="busy-spinner" aria-hidden="true"></div>
-      <h2 id="busyTitle">Working…</h2>
-      <p id="busyDetail" class="muted"></p>
-      <p id="busyResult" class="busy-result" hidden></p>
+      <div class="busy-body">
+        <div id="busySpinner" class="busy-spinner" aria-hidden="true"></div>
+        <h2 id="busyTitle">Working…</h2>
+        <p id="busyDetail" class="muted"></p>
+        <pre id="busyResult" class="busy-result" hidden></pre>
+      </div>
       <div class="modal-actions busy-actions">
-        <button type="button" id="busyOkBtn" class="btn primary" hidden>OK</button>
+        <button type="button" id="busyCancelBtn" class="btn ghost wide" hidden>Cancel</button>
+        <button type="button" id="busyOkBtn" class="btn primary wide" hidden>Close</button>
       </div>
     </div>
   </div>
 
-  <script src="command.js?v=0.7.124"></script></body>
+  <script src="command.js?v=0.7.125"></script></body>
 </html>

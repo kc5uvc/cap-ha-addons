@@ -109,7 +109,10 @@
     busyDetail: document.getElementById("busyDetail"),
     busyResult: document.getElementById("busyResult"),
     busyOkBtn: document.getElementById("busyOkBtn"),
+    busyCancelBtn: document.getElementById("busyCancelBtn"),
   };
+
+  let busyDismissCleanup = null;
 
   try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch (e) {}
 
@@ -253,7 +256,46 @@
     el.classList.toggle("hidden", !show);
   }
 
+  function closeBusyModal() {
+    if (busyDismissCleanup) {
+      busyDismissCleanup();
+      busyDismissCleanup = null;
+    }
+    setBusyVisible(els.busyModal, false);
+    setBusyVisible(els.busyOkBtn, false);
+    setBusyVisible(els.busyCancelBtn, false);
+    setBusyVisible(els.busySpinner, false);
+    setBusyVisible(els.busyResult, false);
+    setBusyVisible(els.busyDetail, false);
+  }
+
+  function bindBusyDismiss(onDismiss) {
+    if (busyDismissCleanup) busyDismissCleanup();
+    const handler = () => {
+      closeBusyModal();
+      if (onDismiss) onDismiss();
+    };
+    const onBackdrop = (ev) => {
+      if (ev.target === els.busyModal) handler();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") handler();
+    };
+    els.busyOkBtn.addEventListener("click", handler);
+    if (els.busyCancelBtn) els.busyCancelBtn.addEventListener("click", handler);
+    els.busyModal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+    busyDismissCleanup = () => {
+      els.busyOkBtn.removeEventListener("click", handler);
+      if (els.busyCancelBtn) els.busyCancelBtn.removeEventListener("click", handler);
+      els.busyModal.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+    };
+    return handler;
+  }
+
   function openBusyModal(title, detail) {
+    closeBusyModal();
     els.busyTitle.textContent = title;
     els.busyDetail.textContent = detail || "";
     setBusyVisible(els.busyDetail, !!detail);
@@ -261,35 +303,26 @@
     els.busyResult.textContent = "";
     setBusyVisible(els.busySpinner, true);
     setBusyVisible(els.busyOkBtn, false);
+    setBusyVisible(els.busyCancelBtn, true);
+    if (els.busyCancelBtn) els.busyCancelBtn.textContent = "Cancel (Esc)";
     setBusyVisible(els.busyModal, true);
+    bindBusyDismiss(null);
   }
 
   function showBusyResult(title, resultText, kind) {
+    if (busyDismissCleanup) busyDismissCleanup();
     els.busyTitle.textContent = title;
     setBusyVisible(els.busySpinner, false);
     setBusyVisible(els.busyDetail, false);
+    setBusyVisible(els.busyCancelBtn, false);
     setBusyVisible(els.busyResult, true);
     els.busyResult.textContent = resultText;
     els.busyResult.className = `busy-result ${kind === "bad" ? "bad" : kind === "warn" ? "warn" : "ok"}`;
     setBusyVisible(els.busyOkBtn, true);
+    els.busyOkBtn.textContent = "Close";
     els.busyOkBtn.focus();
     return new Promise((resolve) => {
-      const onOk = () => {
-        els.busyOkBtn.removeEventListener("click", onOk);
-        els.busyModal.removeEventListener("click", onBackdrop);
-        document.removeEventListener("keydown", onKey);
-        setBusyVisible(els.busyModal, false);
-        resolve();
-      };
-      const onBackdrop = (ev) => {
-        if (ev.target === els.busyModal) onOk();
-      };
-      const onKey = (ev) => {
-        if (ev.key === "Escape" || ev.key === "Enter") onOk();
-      };
-      els.busyOkBtn.addEventListener("click", onOk);
-      els.busyModal.addEventListener("click", onBackdrop);
-      document.addEventListener("keydown", onKey);
+      bindBusyDismiss(resolve);
     });
   }
 
