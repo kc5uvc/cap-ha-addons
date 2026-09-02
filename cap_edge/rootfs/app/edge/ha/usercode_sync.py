@@ -326,11 +326,6 @@ def door_usercode_sync_info(
     info["ha_lock_entity_id"] = entity
 
     sync_rows = _load_door_sync(conn, door_id)
-    failed = sum(1 for v in sync_rows.values() if not int(v.get("last_sync_ok") or 0))
-    synced = sum(1 for v in sync_rows.values() if int(v.get("last_sync_ok") or 0))
-    info["failed"] = failed
-    info["synced"] = synced
-    info["slots_used"] = synced + failed
 
     if data_dir is not None:
         try:
@@ -362,7 +357,12 @@ def door_usercode_sync_info(
             info["desired"] = 0
             info["missing_wrap"] = 0
             info["pending"] = len(site_slots)
-            if info["pending"] or failed:
+            info["synced"] = 0
+            info["failed"] = sum(
+                1 for v in sync_rows.values() if not int(v.get("last_sync_ok") or 0)
+            )
+            info["slots_used"] = len(sync_rows)
+            if info["pending"] or info["failed"]:
                 info["stale"] = True
         else:
             desired = _desired_pin_users(conn, door_id, site_tz, pepper)
@@ -371,6 +371,8 @@ def door_usercode_sync_info(
                 conn, door_id, site_tz, site_slots
             )
             pending = 0
+            synced = 0
+            failed = 0
             for uid, want in desired.items():
                 slot = site_slots.get(uid)
                 if slot is None:
@@ -378,16 +380,35 @@ def door_usercode_sync_info(
                     continue
                 prev = sync_rows.get(uid)
                 if (
-                    not prev
-                    or not prev.get("last_sync_ok")
-                    or prev.get("code_fp") != want["code_fp"]
+                    prev
+                    and prev.get("last_sync_ok")
+                    and prev.get("code_fp") == want["code_fp"]
                 ):
+                    synced += 1
+                else:
                     pending += 1
+                    if prev and not prev.get("last_sync_ok"):
+                        failed += 1
+            info["synced"] = synced
+            info["failed"] = failed
+            info["slots_used"] = synced + failed
             info["pending"] = pending
             if pending or failed or info["missing_wrap"]:
                 info["stale"] = True
-    elif failed:
-        info["stale"] = True
+    elif sync_rows:
+        info["synced"] = sum(
+            1 for v in sync_rows.values() if int(v.get("last_sync_ok") or 0)
+        )
+        info["failed"] = sum(
+            1 for v in sync_rows.values() if not int(v.get("last_sync_ok") or 0)
+        )
+        info["slots_used"] = len(sync_rows)
+        if info["failed"]:
+            info["stale"] = True
+    else:
+        info["synced"] = 0
+        info["failed"] = 0
+        info["slots_used"] = 0
 
     return info
 
@@ -636,6 +657,10 @@ def reconcile_door_usercodes(
     site_tz = _site_tz(conn, site_id)
     site_slots = _load_site_slots(conn, site_id)
     sync_state = _load_door_sync(conn, door_id)
+    for uid in list(sync_state.keys()):
+        if uid not in site_slots:
+            _delete_door_sync(conn, door_id, uid)
+            sync_state.pop(uid, None)
 
     if deny_all:
         desired: Dict[int, Dict[str, Any]] = {}
