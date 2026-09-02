@@ -247,34 +247,49 @@
     els.connPill.textContent = label;
   }
 
+  function setBusyVisible(el, show) {
+    if (!el) return;
+    el.hidden = !show;
+    el.classList.toggle("hidden", !show);
+  }
+
   function openBusyModal(title, detail) {
     els.busyTitle.textContent = title;
     els.busyDetail.textContent = detail || "";
-    els.busyDetail.hidden = !detail;
-    els.busyResult.hidden = true;
+    setBusyVisible(els.busyDetail, !!detail);
+    setBusyVisible(els.busyResult, false);
     els.busyResult.textContent = "";
-    els.busySpinner.hidden = false;
-    els.busyOkBtn.hidden = true;
-    els.busyModal.hidden = false;
-    els.busyModal.classList.remove("hidden");
+    setBusyVisible(els.busySpinner, true);
+    setBusyVisible(els.busyOkBtn, false);
+    setBusyVisible(els.busyModal, true);
   }
 
   function showBusyResult(title, resultText, kind) {
     els.busyTitle.textContent = title;
-    els.busySpinner.hidden = true;
-    els.busyDetail.hidden = true;
-    els.busyResult.hidden = false;
+    setBusyVisible(els.busySpinner, false);
+    setBusyVisible(els.busyDetail, false);
+    setBusyVisible(els.busyResult, true);
     els.busyResult.textContent = resultText;
     els.busyResult.className = `busy-result ${kind === "bad" ? "bad" : kind === "warn" ? "warn" : "ok"}`;
-    els.busyOkBtn.hidden = false;
+    setBusyVisible(els.busyOkBtn, true);
+    els.busyOkBtn.focus();
     return new Promise((resolve) => {
       const onOk = () => {
         els.busyOkBtn.removeEventListener("click", onOk);
-        els.busyModal.hidden = true;
-        els.busyModal.classList.add("hidden");
+        els.busyModal.removeEventListener("click", onBackdrop);
+        document.removeEventListener("keydown", onKey);
+        setBusyVisible(els.busyModal, false);
         resolve();
       };
+      const onBackdrop = (ev) => {
+        if (ev.target === els.busyModal) onOk();
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape" || ev.key === "Enter") onOk();
+      };
       els.busyOkBtn.addEventListener("click", onOk);
+      els.busyModal.addEventListener("click", onBackdrop);
+      document.addEventListener("keydown", onKey);
     });
   }
 
