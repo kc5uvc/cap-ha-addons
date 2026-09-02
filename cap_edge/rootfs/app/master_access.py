@@ -1,7 +1,7 @@
 """Door master codes: caps, scope checks, REX-class grant helpers."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple  # Tuple used by _master_cred_rows
+from typing import Any, Dict, List, Optional, Tuple
 
 CUSTOMER_MASTER_CAP = 4
 SITE_MASTER_CAP = 4

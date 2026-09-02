@@ -1,16 +1,15 @@
-"""Z-Wave JS usercode reconcile: desired in-window PINs ↔ lock slots.
+"""Z-Wave JS usercode reconcile: site-owned slots ↔ lock keypads.
 
-Fresh codes only (pin_wrapped from cloud). Never logs plaintext PINs.
-Skips slot 1 (master) unless CAP later adds an explicit opt-in.
-
-HA REST awaits Z-Wave ACK — use a long client timeout so 3–10s sets succeed.
+Each user with Z-Wave access on a site owns one slot (2–30) across all locks.
+Per-door sync sets or clears that slot based on in-window ACL. CAP never writes
+slot 1 (lock programming code). See zwave_site_slots.py and docs/ha_lite.md.
 """
 from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
@@ -22,14 +21,14 @@ from access_evaluate import (  # noqa: E402
     normalize_site_timezone,
 )
 from credential_crypto import pin_code_fingerprint, unwrap_pin  # noqa: E402
+from zwave_site_slots import FIRST_USER_SLOT, MAX_USER_SLOT  # noqa: E402
 
 from edge.ha.client import HaClient
 from edge.ha.config import load_ha_config
 from edge.ha.locks import lock_entity_for_door
 
-# Slot 1 reserved for lock master / installer codes on most Z-Wave locks.
-_FIRST_USER_SLOT = 2
-_MAX_SLOT = 30  # Typical consumer Z-Wave locks; overflow surfaces as skipped_no_slot
+_FIRST_USER_SLOT = FIRST_USER_SLOT
+_MAX_SLOT = MAX_USER_SLOT
 _HA_USERCODE_TIMEOUT_S = 45.0
 
 
@@ -96,6 +95,34 @@ def _site_tz(conn, site_id) -> str:
     return normalize_site_timezone(None)
 
 
+def _load_site_slots(conn, site_id) -> Dict[int, int]:
+    """user_id -> site-owned keypad slot (2–30)."""
+    if site_id is None:
+        return {}
+    try:
+        rows = conn.execute(
+            """
+            SELECT user_id, slot
+            FROM site_user_lock_slots
+            WHERE site_id = ?
+            """,
+            (int(site_id),),
+        ).fetchall()
+    except Exception:
+        return {}
+    out: Dict[int, int] = {}
+    for r in rows or []:
+        try:
+            slot = int(r["slot"])
+            uid = int(r["user_id"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
+            continue
+        out[uid] = slot
+    return out
+
+
 def _desired_pin_users(
     conn, door_id: str, site_tz: str, pepper: bytes
 ) -> Dict[int, Dict[str, Any]]:
@@ -139,55 +166,53 @@ def _desired_pin_users(
     return desired
 
 
-def _count_missing_wrap(conn, door_id: str, site_tz: str) -> int:
-    """In-window PIN users whose credential has no pin_wrapped (legacy / re-enter)."""
+def _count_missing_wrap(conn, door_id: str, site_tz: str, site_slots: Dict[int, int]) -> int:
+    """Site-slot users in-window on this door without pin_wrapped."""
     cur = SqliteParamCursor(conn)
-    try:
-        rows = conn.execute(
-            """
-            SELECT c.user_id, c.pin_wrapped
-            FROM credentials c
-            JOIN users u ON u.user_id = c.user_id
-            WHERE LOWER(COALESCE(c.cred_type, '')) = 'pin'
-              AND COALESCE(c.is_enabled, 1) = 1
-              AND COALESCE(u.is_active, 1) = 1
-              AND (u.status_flag IS NULL OR u.status_flag != 'deleted')
-            """
-        ).fetchall()
-    except Exception:
-        return 0
     n = 0
-    seen: Set[int] = set()
-    for row in rows:
-        uid = int(row["user_id"])
-        if uid in seen:
+    for uid in site_slots:
+        try:
+            rows = conn.execute(
+                """
+                SELECT c.pin_wrapped
+                FROM credentials c
+                WHERE c.user_id = ?
+                  AND LOWER(COALESCE(c.cred_type, '')) = 'pin'
+                  AND COALESCE(c.is_enabled, 1) = 1
+                """,
+                (uid,),
+            ).fetchall()
+        except Exception:
             continue
-        wrapped = str(row["pin_wrapped"] or "").strip()
+        wrapped = ""
+        for row in rows or []:
+            w = str(row["pin_wrapped"] or "").strip()
+            if w:
+                wrapped = w
+                break
         if wrapped:
             continue
-        granted, _reason, _trace = evaluate_door_access(
-            cur, uid, door_id, site_timezone=site_tz
-        )
-        if not granted:
-            continue
-        seen.add(uid)
-        n += 1
+        granted, _, _ = evaluate_door_access(cur, uid, door_id, site_timezone=site_tz)
+        if granted:
+            n += 1
     return n
 
 
-def _load_slots(conn, door_id: str) -> Dict[int, Dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT user_id, slot, cred_hash, code_fp, last_sync_ok, last_error
-        FROM door_lock_slots
-        WHERE door_id = ?
-        """,
-        (door_id,),
-    ).fetchall()
+def _load_door_sync(conn, door_id: str) -> Dict[int, Dict[str, Any]]:
+    try:
+        rows = conn.execute(
+            """
+            SELECT user_id, cred_hash, code_fp, last_sync_ok, last_error
+            FROM door_lock_sync
+            WHERE door_id = ?
+            """,
+            (door_id,),
+        ).fetchall()
+    except Exception:
+        return {}
     out: Dict[int, Dict[str, Any]] = {}
-    for r in rows:
+    for r in rows or []:
         out[int(r["user_id"])] = {
-            "slot": int(r["slot"]),
             "cred_hash": r["cred_hash"],
             "code_fp": r["code_fp"],
             "last_sync_ok": r["last_sync_ok"],
@@ -196,23 +221,11 @@ def _load_slots(conn, door_id: str) -> Dict[int, Dict[str, Any]]:
     return out
 
 
-def _used_slots(slots: Dict[int, Dict[str, Any]]) -> Set[int]:
-    return {int(v["slot"]) for v in slots.values() if v.get("slot") is not None}
-
-
-def _next_slot(used: Set[int]) -> Optional[int]:
-    for s in range(_FIRST_USER_SLOT, _MAX_SLOT + 1):
-        if s not in used:
-            return s
-    return None
-
-
-def _upsert_slot(
+def _upsert_door_sync(
     conn,
     *,
     door_id: str,
     user_id: int,
-    slot: int,
     cred_hash: Optional[str],
     code_fp: Optional[str],
     ok: bool,
@@ -220,12 +233,11 @@ def _upsert_slot(
 ) -> None:
     conn.execute(
         """
-        INSERT INTO door_lock_slots(
-            door_id, user_id, slot, cred_hash, code_fp,
+        INSERT INTO door_lock_sync(
+            door_id, user_id, cred_hash, code_fp,
             last_sync_at, last_sync_ok, last_error
-        ) VALUES (?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(door_id, user_id) DO UPDATE SET
-            slot=excluded.slot,
             cred_hash=excluded.cred_hash,
             code_fp=excluded.code_fp,
             last_sync_at=excluded.last_sync_at,
@@ -235,7 +247,6 @@ def _upsert_slot(
         (
             door_id,
             user_id,
-            slot,
             cred_hash,
             code_fp,
             time.time(),
@@ -246,16 +257,15 @@ def _upsert_slot(
     conn.commit()
 
 
-def _delete_slot(conn, door_id: str, user_id: int) -> None:
+def _delete_door_sync(conn, door_id: str, user_id: int) -> None:
     conn.execute(
-        "DELETE FROM door_lock_slots WHERE door_id = ? AND user_id = ?",
+        "DELETE FROM door_lock_sync WHERE door_id = ? AND user_id = ?",
         (door_id, user_id),
     )
     conn.commit()
 
 
 def _ha_err_hint(body: Any, status: int, action: str) -> str:
-    """Compact HA failure for last_error / Command (never includes PIN)."""
     msg = ""
     if isinstance(body, dict):
         msg = str(
@@ -268,6 +278,16 @@ def _ha_err_hint(body: Any, status: int, action: str) -> str:
     if msg:
         hint = f"{hint}: {msg[:120]}"
     return hint[:200]
+
+
+def _clear_cap_managed_slots(ha: HaClient, entity: str) -> int:
+    """Clear slots 2–30 on the lock (never slot 1). Returns clear attempt count."""
+    cleared = 0
+    for slot in range(_FIRST_USER_SLOT, _MAX_SLOT + 1):
+        body, status = ha.clear_lock_usercode(entity, slot)
+        if 200 <= int(status or 0) < 300:
+            cleared += 1
+    return cleared
 
 
 def door_usercode_sync_stale(conn, door_id: str, *, data_dir=None) -> bool:
@@ -286,11 +306,6 @@ def door_usercode_sync_info(
     data_dir=None,
     deny_all: bool = False,
 ) -> Dict[str, Any]:
-    """
-    Status for Command / force-sync UI. Never includes PIN plaintext.
-    When pepper is provided, desired/synced counts reflect live ACL window.
-    When deny_all is True, desired PINs are empty (codes should be cleared from lock).
-    """
     door_id = str(door_id)
     info: Dict[str, Any] = {
         "stale": False,
@@ -302,6 +317,7 @@ def door_usercode_sync_info(
         "ha_ready": False,
         "supported": False,
         "deny_all": bool(deny_all),
+        "site_slots": 0,
     }
     entity = lock_entity_for_door(conn, door_id)
     if not entity.lower().startswith("lock."):
@@ -309,23 +325,9 @@ def door_usercode_sync_info(
     info["supported"] = True
     info["ha_lock_entity_id"] = entity
 
-    try:
-        rows = conn.execute(
-            """
-            SELECT last_sync_ok, last_error FROM door_lock_slots
-            WHERE door_id = ?
-            """,
-            (door_id,),
-        ).fetchall()
-    except Exception:
-        rows = []
-    failed = 0
-    synced = 0
-    for r in rows or []:
-        if int(r["last_sync_ok"] or 0) == 1:
-            synced += 1
-        else:
-            failed += 1
+    sync_rows = _load_door_sync(conn, door_id)
+    failed = sum(1 for v in sync_rows.values() if not int(v.get("last_sync_ok") or 0))
+    synced = sum(1 for v in sync_rows.values() if int(v.get("last_sync_ok") or 0))
     info["failed"] = failed
     info["synced"] = synced
     info["slots_used"] = synced + failed
@@ -345,32 +347,36 @@ def door_usercode_sync_info(
         ).fetchone()
         if row:
             site_id = row["site_id"]
-            dtype = str(row["door_type"] or "").upper()
-            # Zigbee keypad codes are not driven by zwave_js services.
-            if dtype == "ZIGBEE":
+            if str(row["door_type"] or "").upper() == "ZIGBEE":
                 info["supported"] = False
                 info["note"] = "zigbee_usercode_not_supported"
     except Exception:
         pass
 
+    site_slots = _load_site_slots(conn, site_id)
+    info["site_slots"] = len(site_slots)
+
     if pepper and info.get("supported"):
         site_tz = _site_tz(conn, site_id)
         if deny_all:
-            # Deny all: no CAP codes should remain on the lock (slot 1 / master untouched).
-            desired = {}
             info["desired"] = 0
             info["missing_wrap"] = 0
-            info["pending"] = synced + failed
+            info["pending"] = len(site_slots)
             if info["pending"] or failed:
                 info["stale"] = True
         else:
             desired = _desired_pin_users(conn, door_id, site_tz, pepper)
             info["desired"] = len(desired)
-            info["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
-            current = _load_slots(conn, door_id)
+            info["missing_wrap"] = _count_missing_wrap(
+                conn, door_id, site_tz, site_slots
+            )
             pending = 0
             for uid, want in desired.items():
-                prev = current.get(uid)
+                slot = site_slots.get(uid)
+                if slot is None:
+                    pending += 1
+                    continue
+                prev = sync_rows.get(uid)
                 if (
                     not prev
                     or not prev.get("last_sync_ok")
@@ -380,9 +386,8 @@ def door_usercode_sync_info(
             info["pending"] = pending
             if pending or failed or info["missing_wrap"]:
                 info["stale"] = True
-    else:
-        if failed:
-            info["stale"] = True
+    elif failed:
+        info["stale"] = True
 
     return info
 
@@ -390,10 +395,6 @@ def door_usercode_sync_info(
 def _parse_ha_lock_usercodes(
     body: Any, entity_id: str
 ) -> Dict[int, Dict[str, Any]]:
-    """Parse zwave_js.get_lock_usercode response into slot -> {in_use, code_fp?}.
-
-    Fingerprints codes immediately; plaintext is discarded. Never logs codes.
-    """
     entity = (entity_id or "").strip()
     root: Any = body
     if isinstance(body, dict):
@@ -406,7 +407,6 @@ def _parse_ha_lock_usercodes(
     if isinstance(root, dict) and entity and entity in root:
         slot_map = root[entity]
     elif isinstance(root, dict) and len(root) == 1:
-        # Single-entity response keyed by entity_id.
         only = next(iter(root.values()))
         if isinstance(only, dict):
             slot_map = only
@@ -445,7 +445,6 @@ def _parse_ha_lock_usercodes(
 def read_lock_usercode_slots(
     ha: HaClient, entity_id: str
 ) -> Tuple[Dict[int, Dict[str, Any]], Optional[str], int]:
-    """Fetch lock slots from HA. Returns (slots, error_hint, http_status)."""
     body, status = ha.get_lock_usercode(entity_id)
     if not (200 <= int(status or 0) < 300):
         return {}, _ha_err_hint(body, status, "get"), int(status or 0)
@@ -465,10 +464,6 @@ def audit_door_usercodes(
     client: Optional[HaClient] = None,
     deny_all: bool = False,
 ) -> Dict[str, Any]:
-    """Compare CAP desired PIN fingerprints to live lock slots (no PIN display).
-
-    Returns match_pct / ok plus per-slot status codes only — never plaintext.
-    """
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
     dtype = str(door.get("door_type") or "").upper()
@@ -512,7 +507,6 @@ def audit_door_usercodes(
         result["ha_status"] = ha_status
         return result
     if not lock_slots and ha_status == 200:
-        # Empty parse — service may be missing/unsupported on this HA build.
         result["error"] = "get_lock_usercode_empty"
         result["note"] = (
             "HA returned no slots — update Home Assistant / Z-Wave JS "
@@ -521,41 +515,31 @@ def audit_door_usercodes(
         return result
 
     site_tz = _site_tz(conn, door.get("site_id"))
+    site_slot_map = _load_site_slots(conn, door.get("site_id"))
     if deny_all:
         desired: Dict[int, Dict[str, Any]] = {}
     else:
         desired = _desired_pin_users(conn, door_id, site_tz, pepper)
     result["desired"] = len(desired)
-    current = _load_slots(conn, door_id)
 
     desired_fps = {str(v["code_fp"]) for v in desired.values() if v.get("code_fp")}
     expected_slots: Dict[int, Dict[str, Any]] = {}
     for uid, want in desired.items():
-        prev = current.get(uid)
-        if not prev or prev.get("slot") is None:
+        slot = site_slot_map.get(uid)
+        if slot is None:
             result["unassigned"] += 1
             result["slots"].append(
-                {
-                    "slot": None,
-                    "user_id": uid,
-                    "status": "unassigned",
-                }
+                {"slot": None, "user_id": uid, "status": "no_site_slot"}
             )
             continue
-        slot = int(prev["slot"])
-        expected_slots[slot] = {"user_id": uid, "code_fp": want["code_fp"]}
+        expected_slots[int(slot)] = {"user_id": uid, "code_fp": want["code_fp"]}
 
     matched = mismatched = missing = unverifiable = 0
     for slot, expect in sorted(expected_slots.items()):
         actual = lock_slots.get(slot) or {}
-        row = {
-            "slot": slot,
-            "user_id": expect["user_id"],
-            "status": "missing_on_lock",
-        }
+        row = {"slot": slot, "user_id": expect["user_id"], "status": "missing_on_lock"}
         if not actual.get("in_use"):
             missing += 1
-            row["status"] = "missing_on_lock"
         elif not actual.get("code_fp"):
             unverifiable += 1
             row["status"] = "unverifiable"
@@ -577,14 +561,8 @@ def audit_door_usercodes(
             continue
         fp = actual.get("code_fp")
         if fp and fp in desired_fps:
-            # Code present under a different slot than CAP's map — still drift.
             extra += 1
-            result["slots"].append(
-                {
-                    "slot": slot,
-                    "status": "extra_wrong_slot",
-                }
-            )
+            result["slots"].append({"slot": slot, "status": "extra_wrong_slot"})
             continue
         if not fp:
             unverifiable += 1
@@ -599,19 +577,11 @@ def audit_door_usercodes(
     result["extra_on_lock"] = extra
     result["unverifiable"] = unverifiable
 
-    denom = max(int(result["desired"]), 1)
-    # Perfect only when every desired PIN matches and nothing else is wrong.
     problems = (
-        mismatched
-        + missing
-        + int(result["unassigned"])
-        + extra
-        + unverifiable
+        mismatched + missing + int(result["unassigned"]) + extra + unverifiable
     )
-    if int(result["desired"]) == 0 and deny_all:
-        result["ok"] = problems == 0
-        result["match_pct"] = 100 if result["ok"] else 0
-    elif int(result["desired"]) == 0:
+    denom = max(int(result["desired"]), 1)
+    if int(result["desired"]) == 0:
         result["ok"] = problems == 0
         result["match_pct"] = 100 if result["ok"] else 0
     else:
@@ -629,29 +599,26 @@ def reconcile_door_usercodes(
     client: Optional[HaClient] = None,
     deny_all: bool = False,
     force: bool = False,
+    rewrite_lock: bool = False,
 ) -> Dict[str, Any]:
-    """Reconcile one lock door. Returns summary counts (no secrets).
+    """Sync site-owned slots to one lock. Never writes slot 1.
 
-    When deny_all is True, desired set is empty so all CAP-managed slots are cleared
-    (slot 1 / master is never written by CAP). Turning deny_all off restores via a
-    normal reconcile with ACL+schedule desired set.
-
-    When force is True, re-set every desired PIN even if CAP believes it already matches
-    (used after a failed lock audit / drift repair).
+    rewrite_lock: clear slots 2–30 on the lock first (Force rewrite entire lock).
+    force: re-set in-window PINs even when local sync state looks OK.
     """
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
     dtype = str(door.get("door_type") or "").upper()
-    summary = {
+    summary: Dict[str, Any] = {
         "door_id": door_id,
         "set": 0,
         "cleared": 0,
         "unchanged": 0,
         "errors": 0,
-        "skipped_no_slot": 0,
         "missing_wrap": 0,
         "deny_all": bool(deny_all),
         "force": bool(force),
+        "rewrite_lock": bool(rewrite_lock),
     }
     if not entity.lower().startswith("lock."):
         return summary
@@ -665,72 +632,69 @@ def reconcile_door_usercodes(
         summary["error"] = "ha_not_ready"
         return summary
     ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
-    site_tz = _site_tz(conn, door.get("site_id"))
+    site_id = door.get("site_id")
+    site_tz = _site_tz(conn, site_id)
+    site_slots = _load_site_slots(conn, site_id)
+    sync_state = _load_door_sync(conn, door_id)
+
     if deny_all:
-        desired = {}
+        desired: Dict[int, Dict[str, Any]] = {}
         summary["missing_wrap"] = 0
     else:
-        summary["missing_wrap"] = _count_missing_wrap(conn, door_id, site_tz)
+        summary["missing_wrap"] = _count_missing_wrap(
+            conn, door_id, site_tz, site_slots
+        )
         desired = _desired_pin_users(conn, door_id, site_tz, pepper)
-    current = _load_slots(conn, door_id)
-    used = _used_slots(current)
 
-    # Clear users no longer desired
-    for uid, row in list(current.items()):
-        if uid in desired:
+    if rewrite_lock:
+        summary["rewrite_cleared"] = _clear_cap_managed_slots(ha, entity)
+        sync_state = {}
+
+    for uid, slot in sorted(site_slots.items()):
+        if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
             continue
-        slot = int(row["slot"])
-        body, status = ha.clear_lock_usercode(entity, slot)
-        ok = 200 <= int(status or 0) < 300
-        if ok:
-            _delete_slot(conn, door_id, uid)
-            used.discard(slot)
-            summary["cleared"] += 1
-        else:
-            err = _ha_err_hint(body, status, "clear")
-            _upsert_slot(
-                conn,
-                door_id=door_id,
-                user_id=uid,
-                slot=slot,
-                cred_hash=row.get("cred_hash"),
-                code_fp=row.get("code_fp"),
-                ok=False,
-                error=err,
-            )
-            summary["errors"] += 1
-            summary["last_error"] = err
+        want = desired.get(uid)
+        prev = sync_state.get(uid)
+        if deny_all or not want:
+            body, status = ha.clear_lock_usercode(entity, slot)
+            ok = 200 <= int(status or 0) < 300
+            if ok:
+                _delete_door_sync(conn, door_id, uid)
+                summary["cleared"] += 1
+            else:
+                err = _ha_err_hint(body, status, "clear")
+                _upsert_door_sync(
+                    conn,
+                    door_id=door_id,
+                    user_id=uid,
+                    cred_hash=(prev or {}).get("cred_hash"),
+                    code_fp=(prev or {}).get("code_fp"),
+                    ok=False,
+                    error=err,
+                )
+                summary["errors"] += 1
+                summary["last_error"] = err
+            continue
 
-    # Set / update desired
-    for uid, want in desired.items():
         pin = want["pin"]
         fp = want["code_fp"]
-        prev = current.get(uid)
         if (
             not force
+            and not rewrite_lock
             and prev
             and prev.get("code_fp") == fp
             and prev.get("last_sync_ok")
         ):
             summary["unchanged"] += 1
             continue
-        if prev and prev.get("slot") is not None:
-            slot = int(prev["slot"])
-        else:
-            slot = _next_slot(used)
-            if slot is None:
-                summary["skipped_no_slot"] += 1
-                summary["errors"] += 1
-                continue
-            used.add(slot)
+
         body, status = ha.set_lock_usercode(entity, slot, pin)
         ok = 200 <= int(status or 0) < 300
         err = None if ok else _ha_err_hint(body, status, "set")
-        _upsert_slot(
+        _upsert_door_sync(
             conn,
             door_id=door_id,
             user_id=uid,
-            slot=slot,
             cred_hash=want.get("cred_hash"),
             code_fp=fp if ok else (prev or {}).get("code_fp"),
             ok=ok,
@@ -741,6 +705,7 @@ def reconcile_door_usercodes(
         else:
             summary["errors"] += 1
             summary["last_error"] = err
+
     return summary
 
 

@@ -136,11 +136,12 @@ def user_for_lock_slot(conn, door_id: str, slot: int) -> Optional[Dict[str, Any]
         row = conn.execute(
             """
             SELECT s.user_id, u.name, u.first_name, u.last_name, u.username
-            FROM door_lock_slots s
+            FROM doors d
+            JOIN site_user_lock_slots s ON s.site_id = d.site_id AND s.slot = ?
             LEFT JOIN users u ON u.user_id = s.user_id
-            WHERE s.door_id = ? AND s.slot = ?
+            WHERE d.door_id = ?
             """,
-            (str(door_id), int(slot)),
+            (int(slot), str(door_id)),
         ).fetchone()
     except Exception:
         return None

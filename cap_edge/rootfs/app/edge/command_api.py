@@ -847,6 +847,7 @@ class CommandApi:
                 pepper,
                 deny_all=deny,
                 force=True,
+                rewrite_lock=True,
             )
             audit = audit_door_usercodes(
                 self.replica, self.data_dir, door, pepper, deny_all=deny

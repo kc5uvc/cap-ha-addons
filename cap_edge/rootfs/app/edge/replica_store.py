@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -80,17 +80,14 @@ CREATE TABLE IF NOT EXISTS credentials (
     display_hint TEXT,
     pin_wrapped TEXT
 );
-CREATE TABLE IF NOT EXISTS door_lock_slots (
-    door_id TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS site_user_lock_slots (
+    site_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     slot INTEGER NOT NULL,
-    cred_hash TEXT,
-    code_fp TEXT,
-    last_sync_at REAL,
-    last_sync_ok INTEGER,
-    last_error TEXT,
-    PRIMARY KEY (door_id, user_id)
+    PRIMARY KEY (site_id, user_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_user_lock_slots_site_slot
+    ON site_user_lock_slots(site_id, slot);
 CREATE TABLE IF NOT EXISTS access_groups (
     group_id INTEGER PRIMARY KEY,
     customer_id INTEGER,
@@ -173,6 +170,7 @@ _TABLES = (
     "user_group_assignments",
     "access_groups",
     "credentials",
+    "site_user_lock_slots",
     "user_site_access",
     "user_master_sites",
     "users",
@@ -182,10 +180,9 @@ _TABLES = (
 
 # Edge-local (not wiped on every replica apply)
 _LOCAL_TABLES_SQL = """
-CREATE TABLE IF NOT EXISTS door_lock_slots (
+CREATE TABLE IF NOT EXISTS door_lock_sync (
     door_id TEXT NOT NULL,
     user_id INTEGER NOT NULL,
-    slot INTEGER NOT NULL,
     cred_hash TEXT,
     code_fp TEXT,
     last_sync_at REAL,
@@ -193,8 +190,6 @@ CREATE TABLE IF NOT EXISTS door_lock_slots (
     last_error TEXT,
     PRIMARY KEY (door_id, user_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_door_lock_slots_door_slot
-    ON door_lock_slots(door_id, slot);
 """
 
 
@@ -417,8 +412,22 @@ def apply_replica(conn: sqlite3.Connection, payload: Dict[str, Any]) -> None:
             INSERT OR REPLACE INTO user_site_access(user_id, site_id, site_permissions)
             VALUES(?,?,?)
             """,
-            (r.get("user_id"), r.get("site_id"), perms_s),
+            (r.get("user_id"), r.get("site_id"), perms_s            ),
         )
+    for r in payload.get("site_user_lock_slots") or []:
+        try:
+            slot = int(r.get("slot"))
+            if slot < 2 or slot > 30:
+                continue
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO site_user_lock_slots(site_id, user_id, slot)
+                VALUES(?,?,?)
+                """,
+                (int(r.get("site_id")), int(r.get("user_id")), slot),
+            )
+        except (TypeError, ValueError, KeyError):
+            pass
     for c in payload.get("credentials") or []:
         conn.execute(
             """

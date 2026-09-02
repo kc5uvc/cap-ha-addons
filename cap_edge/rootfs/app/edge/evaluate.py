@@ -369,8 +369,11 @@ def local_access_local(
     elif kind_in in ("motion", "pir", "auto"):
         kind = "Motion"
         cred_type = "motion"
+    elif kind_in in ("master", "master_code", "local_master", "local master"):
+        kind = "Master"
+        cred_type = "master"
     else:
-        return {"ok": False, "error": "event must be rex or motion"}, 400
+        return {"ok": False, "error": "event must be rex, motion, or master"}, 400
 
     outcome_n = (outcome or "approved").strip().lower()
     if outcome_n in ("ignored", "skip", "skipped", "outside_window"):
@@ -378,18 +381,19 @@ def local_access_local(
         default_reason = (
             "Motion ignored — outside authorize window"
             if kind == "Motion"
-            else "REX event ignored"
+            else f"{kind} event ignored"
         )
     elif outcome_n in ("denied", "deny", "false", "0"):
         granted = False
         default_reason = f"{kind} denied"
     else:
         granted = True
-        default_reason = (
-            "Request to exit — local unlock (life safety)"
-            if kind == "REX"
-            else "Motion — local unlock (authorize window)"
-        )
+        if kind == "REX":
+            default_reason = "Request to exit — local unlock (life safety)"
+        elif kind == "Motion":
+            default_reason = "Motion — local unlock (authorize window)"
+        else:
+            default_reason = "Master code — door-local unlock (offline / upline down)"
 
     try:
         key_hash = hash_door_api_key(api_key, pepper=pepper)
