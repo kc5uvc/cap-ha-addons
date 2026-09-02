@@ -123,6 +123,57 @@ def _load_site_slots(conn, site_id) -> Dict[int, int]:
     return out
 
 
+def _user_label(conn, user_id: int) -> str:
+    try:
+        row = conn.execute(
+            "SELECT name, username FROM users WHERE user_id = ?",
+            (int(user_id),),
+        ).fetchone()
+        if row:
+            name = str(row["name"] or row["username"] or "").strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    return f"User {user_id}"
+
+
+def _slot1_fingerprint(lock_slots: Dict[int, Dict[str, Any]]) -> Optional[str]:
+    slot1 = lock_slots.get(1) or {}
+    if not slot1.get("in_use"):
+        return None
+    fp = slot1.get("code_fp")
+    return str(fp) if fp else None
+
+
+def _relocate_cap_pin_off_slot_1(
+    ha: HaClient,
+    entity: str,
+    lock_slots: Dict[int, Dict[str, Any]],
+    desired: Dict[int, Dict[str, Any]],
+    site_slots: Dict[int, int],
+) -> Tuple[int, Optional[str]]:
+    """Clear slot 1 when it holds a CAP user's PIN blocking their site slot.
+
+    Only clears when slot 1 fingerprint matches an in-window desired user assigned
+    to site slot 2+. Never clears unknown slot-1 codes (may be OEM/programming).
+    """
+    fp1 = _slot1_fingerprint(lock_slots)
+    if not fp1:
+        return 0, None
+    for uid, want in desired.items():
+        if want.get("code_fp") != fp1:
+            continue
+        site_slot = site_slots.get(uid)
+        if site_slot is None or int(site_slot) < _FIRST_USER_SLOT:
+            continue
+        body, status = ha.clear_lock_usercode(entity, 1)
+        if 200 <= int(status or 0) < 300:
+            return 1, None
+        return 0, _ha_err_hint(body, status, "clear slot 1")
+    return 0, None
+
+
 def _desired_pin_users(
     conn, door_id: str, site_tz: str, pepper: bytes
 ) -> Dict[int, Dict[str, Any]]:
@@ -500,6 +551,7 @@ def audit_door_usercodes(
         "extra_on_lock": 0,
         "unverifiable": 0,
         "unassigned": 0,
+        "blocked_by_slot_1": 0,
         "deny_all": bool(deny_all),
         "supported": False,
         "ha_ready": False,
@@ -555,21 +607,41 @@ def audit_door_usercodes(
             continue
         expected_slots[int(slot)] = {"user_id": uid, "code_fp": want["code_fp"]}
 
-    matched = mismatched = missing = unverifiable = 0
+    matched = mismatched = missing = unverifiable = blocked_by_slot_1 = 0
+    fp1 = _slot1_fingerprint(lock_slots)
+    user_status: Dict[int, str] = {}
+    for uid in desired:
+        if site_slot_map.get(uid) is None:
+            user_status[int(uid)] = "no_site_slot"
     for slot, expect in sorted(expected_slots.items()):
+        uid = int(expect["user_id"])
         actual = lock_slots.get(slot) or {}
-        row = {"slot": slot, "user_id": expect["user_id"], "status": "missing_on_lock"}
-        if not actual.get("in_use"):
+        row = {"slot": slot, "user_id": uid, "status": "missing_on_lock"}
+        if (
+            fp1
+            and expect.get("code_fp") == fp1
+            and (not actual.get("in_use") or actual.get("code_fp") != fp1)
+        ):
+            blocked_by_slot_1 += 1
             missing += 1
+            row["status"] = "blocked_by_slot_1"
+            row["note"] = "same PIN occupies slot 1 — clear slot 1 to write site slot"
+            user_status[uid] = "blocked_by_slot_1"
+        elif not actual.get("in_use"):
+            missing += 1
+            user_status[uid] = "missing_on_lock"
         elif not actual.get("code_fp"):
             unverifiable += 1
             row["status"] = "unverifiable"
+            user_status[uid] = "unverifiable"
         elif actual.get("code_fp") == expect["code_fp"]:
             matched += 1
             row["status"] = "match"
+            user_status[uid] = "match"
         else:
             mismatched += 1
             row["status"] = "mismatch"
+            user_status[uid] = "mismatch"
         result["slots"].append(row)
 
     extra = 0
@@ -597,6 +669,25 @@ def audit_door_usercodes(
     result["missing_on_lock"] = missing + int(result["unassigned"])
     result["extra_on_lock"] = extra
     result["unverifiable"] = unverifiable
+    result["blocked_by_slot_1"] = blocked_by_slot_1
+
+    result["users"] = []
+    for uid, want in sorted(desired.items()):
+        slot = site_slot_map.get(uid)
+        status = user_status.get(int(uid), "unknown")
+        entry: Dict[str, Any] = {
+            "user_id": int(uid),
+            "name": _user_label(conn, int(uid)),
+            "site_slot": int(slot) if slot is not None else None,
+            "status": status,
+        }
+        if status == "no_site_slot":
+            entry["hint"] = "needs site slot on cloud replica — phone-home after migration 054"
+        elif status == "blocked_by_slot_1":
+            entry["hint"] = "PIN stuck in slot 1; Force rewrite tries to clear slot 1 when it matches CAP"
+        elif status == "missing_on_lock":
+            entry["hint"] = "CAP set may have failed or HA readback stale — keypad-test"
+        result["users"].append(entry)
 
     problems = (
         mismatched + missing + int(result["unassigned"]) + extra + unverifiable
@@ -676,6 +767,14 @@ def reconcile_door_usercodes(
     if rewrite_lock:
         summary["rewrite_cleared"] = _clear_cap_managed_slots(ha, entity)
         sync_state = {}
+        lock_slots, _, _ = read_lock_usercode_slots(ha, entity)
+        cleared1, err1 = _relocate_cap_pin_off_slot_1(
+            ha, entity, lock_slots, desired, site_slots
+        )
+        if cleared1:
+            summary["slot1_cleared"] = cleared1
+        elif err1:
+            summary["slot1_clear_error"] = err1
 
     for uid, slot in sorted(site_slots.items()):
         if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:

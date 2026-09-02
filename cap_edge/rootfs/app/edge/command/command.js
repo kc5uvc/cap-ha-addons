@@ -298,6 +298,23 @@
       if (a.unassigned) {
         lines.push(`No site slot assigned: ${a.unassigned} (cloud migration + phone-home)`);
       }
+      if (a.blocked_by_slot_1) {
+        lines.push(
+          `Blocked by slot 1 duplicate: ${a.blocked_by_slot_1} (Force rewrite clears slot 1 when it matches CAP)`
+        );
+      }
+      const problems = (a.users || []).filter(
+        (u) => u.status && u.status !== "match"
+      );
+      if (problems.length) {
+        lines.push("");
+        lines.push("Users not matching:");
+        problems.forEach((u) => {
+          const slot = u.site_slot != null ? `slot ${u.site_slot}` : "no site slot";
+          const hint = u.hint ? ` — ${u.hint}` : "";
+          lines.push(`• ${u.name || `User ${u.user_id}`} (id ${u.user_id}, ${slot}): ${u.status}${hint}`);
+        });
+      }
     }
     if (data.repair && data.repair.skipped !== "already_ok") {
       const r = data.repair || {};
@@ -305,6 +322,8 @@
       if (r.set) bits.push(`set ${r.set}`);
       if (r.cleared) bits.push(`cleared ${r.cleared}`);
       if (r.rewrite_cleared) bits.push(`cleared ${r.rewrite_cleared} slots first`);
+      if (r.slot1_cleared) bits.push(`cleared slot 1 duplicate`);
+      if (r.slot1_clear_error) bits.push(`slot 1 clear failed: ${String(r.slot1_clear_error).slice(0, 80)}`);
       if (r.errors) bits.push(`errors ${r.errors}`);
       if (r.no_site_slot) bits.push(`${r.no_site_slot} skipped (no site slot)`);
       if (r.last_error) bits.push(String(r.last_error).slice(0, 120));
@@ -3346,9 +3365,17 @@
       const doorId = state.popDoorId;
       const door = state.doors.get(doorId);
       if (!door || !isLockDoor(door)) return;
+      const entity =
+        door.ha_lock_entity_id ||
+        (door.status || {}).ha_lock_entity_id ||
+        "lock";
       try {
         setConn("warn", "Pushing PINs…");
         els.popSyncPinsBtn.disabled = true;
+        openBusyModal(
+          `Pushing ${door.name || "lock"} PINs…`,
+          `Writing only CAP slots that need updates on ${entity}.\n\nUsually faster than a full rewrite.`
+        );
         const data = await api(
           `/api/doors/${encodeURIComponent(doorId)}/usercode_sync`,
           { method: "POST", body: "{}" }
@@ -3359,24 +3386,25 @@
         applyDoorUpdate(door);
         const s = (data.summary || {});
         const sync = data.usercode_sync || {};
-        const parts = [];
-        if (s.set) parts.push(`set ${s.set}`);
-        if (s.cleared) parts.push(`cleared ${s.cleared}`);
-        if (s.unchanged) parts.push(`ok ${s.unchanged}`);
-        if (s.errors) parts.push(`errors ${s.errors}`);
-        if (s.last_error) parts.push(String(s.last_error).slice(0, 140));
+        const lines = [];
+        if (s.set) lines.push(`Set on lock: ${s.set}`);
+        if (s.cleared) lines.push(`Cleared: ${s.cleared}`);
+        if (s.unchanged) lines.push(`Already OK: ${s.unchanged}`);
+        if (s.errors) lines.push(`Errors: ${s.errors}`);
+        if (s.last_error) lines.push(String(s.last_error).slice(0, 160));
         if (Number(sync.missing_wrap || 0) > 0) {
-          parts.push(`${sync.missing_wrap} PIN(s) need re-enter in Admin`);
+          lines.push(`${sync.missing_wrap} PIN(s) need re-enter in Admin`);
         }
         setConn("ok", "Live");
-        alert(
-          parts.length
-            ? `Push PINs: ${parts.join(", ")}`
-            : "Push finished (nothing to change)."
+        const kind = s.errors ? "warn" : "ok";
+        await showBusyResult(
+          "Push PINs finished",
+          lines.length ? lines.join("\n") : "Nothing to change.",
+          kind
         );
       } catch (e) {
         setConn("bad", "Error");
-        alert(e.message || "Push PINs failed");
+        await showBusyResult("Push PINs failed", e.message || "Request failed.", "bad");
       } finally {
         els.popSyncPinsBtn.disabled = false;
       }

@@ -890,6 +890,7 @@ class CommandApi:
             "extra_on_lock": audit.get("extra_on_lock"),
             "unverifiable": audit.get("unverifiable"),
             "unassigned": audit.get("unassigned"),
+            "blocked_by_slot_1": audit.get("blocked_by_slot_1"),
             "audited_at": audit.get("audited_at"),
             "error": audit.get("error"),
             "repaired": bool(repair and repair_summary is not None),
