@@ -8,7 +8,7 @@
   <link rel="icon" href="brand/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="brand/favicon-32.png" sizes="32x32" />
   <link rel="apple-touch-icon" href="brand/favicon.png" />
-  <link rel="stylesheet" href="command.css?v=0.7.112" /></head>
+  <link rel="stylesheet" href="command.css?v=0.7.123" /></head>
 <body>
   <div id="gate" class="gate">
     <div class="gate-card">
@@ -241,5 +241,17 @@
     </div>
   </div>
 
-  <script src="command.js?v=0.7.112"></script></body>
+  <div id="busyModal" class="modal hidden" hidden role="dialog" aria-modal="true" aria-labelledby="busyTitle">
+    <div class="modal-card busy-card">
+      <div id="busySpinner" class="busy-spinner" aria-hidden="true"></div>
+      <h2 id="busyTitle">Working…</h2>
+      <p id="busyDetail" class="muted"></p>
+      <p id="busyResult" class="busy-result hidden" hidden></p>
+      <div class="modal-actions busy-actions">
+        <button type="button" id="busyOkBtn" class="btn primary hidden" hidden>OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="command.js?v=0.7.123"></script></body>
 </html>

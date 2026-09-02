@@ -103,6 +103,12 @@
     eventStillSub: document.getElementById("eventStillSub"),
     eventStillClose: document.getElementById("eventStillClose"),
     eventStillImg: document.getElementById("eventStillImg"),
+    busyModal: document.getElementById("busyModal"),
+    busySpinner: document.getElementById("busySpinner"),
+    busyTitle: document.getElementById("busyTitle"),
+    busyDetail: document.getElementById("busyDetail"),
+    busyResult: document.getElementById("busyResult"),
+    busyOkBtn: document.getElementById("busyOkBtn"),
   };
 
   try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch (e) {}
@@ -239,6 +245,73 @@
   function setConn(kind, label) {
     els.connPill.className = `pill ${kind}`;
     els.connPill.textContent = label;
+  }
+
+  function openBusyModal(title, detail) {
+    els.busyTitle.textContent = title;
+    els.busyDetail.textContent = detail || "";
+    els.busyDetail.hidden = !detail;
+    els.busyResult.hidden = true;
+    els.busyResult.textContent = "";
+    els.busySpinner.hidden = false;
+    els.busyOkBtn.hidden = true;
+    els.busyModal.hidden = false;
+    els.busyModal.classList.remove("hidden");
+  }
+
+  function showBusyResult(title, resultText, kind) {
+    els.busyTitle.textContent = title;
+    els.busySpinner.hidden = true;
+    els.busyDetail.hidden = true;
+    els.busyResult.hidden = false;
+    els.busyResult.textContent = resultText;
+    els.busyResult.className = `busy-result ${kind === "bad" ? "bad" : kind === "warn" ? "warn" : "ok"}`;
+    els.busyOkBtn.hidden = false;
+    return new Promise((resolve) => {
+      const onOk = () => {
+        els.busyOkBtn.removeEventListener("click", onOk);
+        els.busyModal.hidden = true;
+        els.busyModal.classList.add("hidden");
+        resolve();
+      };
+      els.busyOkBtn.addEventListener("click", onOk);
+    });
+  }
+
+  function formatUsercodeAuditParts(data) {
+    const a = data.audit || data.usercode_audit || {};
+    const lines = [];
+    if (a.error) {
+      lines.push(String(a.error).slice(0, 200));
+      if (a.note) lines.push(String(a.note).slice(0, 160));
+      return { lines, kind: "bad", audit: a };
+    }
+    if (a.ok) {
+      lines.push(`All slots match (${Number(a.matched || 0)}/${Number(a.desired || 0)}).`);
+    } else {
+      lines.push(`Slots match ${Math.round(Number(a.match_pct) || 0)}%.`);
+      if (a.matched != null) lines.push(`Matched: ${a.matched}/${a.desired || 0}`);
+      if (a.mismatched) lines.push(`Mismatch on lock: ${a.mismatched}`);
+      if (a.missing_on_lock) lines.push(`Missing on lock (readback): ${a.missing_on_lock}`);
+      if (a.extra_on_lock) lines.push(`Extra codes on lock: ${a.extra_on_lock}`);
+      if (a.unverifiable) lines.push(`Could not verify: ${a.unverifiable}`);
+      if (a.unassigned) {
+        lines.push(`No site slot assigned: ${a.unassigned} (cloud migration + phone-home)`);
+      }
+    }
+    if (data.repair && data.repair.skipped !== "already_ok") {
+      const r = data.repair || {};
+      const bits = [];
+      if (r.set) bits.push(`set ${r.set}`);
+      if (r.cleared) bits.push(`cleared ${r.cleared}`);
+      if (r.rewrite_cleared) bits.push(`cleared ${r.rewrite_cleared} slots first`);
+      if (r.errors) bits.push(`errors ${r.errors}`);
+      if (r.no_site_slot) bits.push(`${r.no_site_slot} skipped (no site slot)`);
+      if (r.last_error) bits.push(String(r.last_error).slice(0, 120));
+      if (bits.length) lines.push(`Rewrite: ${bits.join(", ")}.`);
+    }
+    const kind = a.error ? "bad" : a.ok ? "ok" : "warn";
+    return { lines, kind, audit: a };
   }
 
   function initials(name) {
@@ -3317,6 +3390,22 @@
     setConn("warn", label);
     if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = true;
     if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = true;
+    const entity =
+      door.ha_lock_entity_id ||
+      (door.status || {}).ha_lock_entity_id ||
+      "lock";
+    const doorLabel = door.name || "Lock";
+    if (repair) {
+      openBusyModal(
+        `Rewriting ${doorLabel} PINs…`,
+        `Clearing CAP slots 2–30 on ${entity}, then pushing in-window PINs via Z-Wave.\n\nThis usually takes 1–2 minutes. Keep this page open until you see the result.`
+      );
+    } else {
+      openBusyModal(
+        `Checking ${doorLabel} slots…`,
+        `Reading keypad slots from ${entity} and comparing fingerprints to CAP.\n\nCodes are never shown.`
+      );
+    }
     try {
       const data = await api(
         `/api/doors/${encodeURIComponent(doorId)}/usercode_audit`,
@@ -3329,40 +3418,16 @@
       setDoor(door);
       syncPopoverControls(door);
       applyDoorUpdate(door);
-      const a = data.audit || data.usercode_audit || {};
-      const parts = [];
-      if (a.error) {
-        parts.push(String(a.error).slice(0, 160));
-        if (a.note) parts.push(String(a.note).slice(0, 120));
-      } else if (a.ok) {
-        parts.push(`Slots match 100% (${Number(a.matched || 0)}/${Number(a.desired || 0)})`);
-      } else {
-        parts.push(`Slots match ${Math.round(Number(a.match_pct) || 0)}%`);
-        if (a.matched != null) {
-          parts.push(`matched ${a.matched}/${a.desired || 0}`);
-        }
-        if (a.mismatched) parts.push(`mismatch ${a.mismatched}`);
-        if (a.missing_on_lock) parts.push(`missing ${a.missing_on_lock}`);
-        if (a.extra_on_lock) parts.push(`extra ${a.extra_on_lock}`);
-        if (a.unverifiable) parts.push(`unverifiable ${a.unverifiable}`);
-        if (a.unassigned) {
-          parts.push(`${a.unassigned} unassigned (cloud site slots — phone-home)`);
-        }
-      }
-      if (data.repair && data.repair.skipped !== "already_ok") {
-        const r = data.repair || {};
-        const rp = [];
-        if (r.set) rp.push(`set ${r.set}`);
-        if (r.cleared) rp.push(`cleared ${r.cleared}`);
-        if (r.errors) rp.push(`errors ${r.errors}`);
-        if (r.no_site_slot) rp.push(`${r.no_site_slot} had no site slot`);
-        if (rp.length) parts.push(`rewrite: ${rp.join(", ")}`);
-      }
+      const { lines, kind } = formatUsercodeAuditParts(data);
       setConn("ok", "Live");
-      alert(parts.join(" · ") || "Slot check finished.");
+      await showBusyResult(
+        repair ? "Force rewrite finished" : "Slot check finished",
+        lines.join("\n") || "Finished.",
+        kind
+      );
     } catch (e) {
       setConn("bad", "Error");
-      alert(e.message || "Lock slot check failed");
+      await showBusyResult("Lock slot check failed", e.message || "Request failed.", "bad");
     } finally {
       if (els.popAuditPinsBtn) els.popAuditPinsBtn.disabled = false;
       if (els.popRepairPinsBtn) els.popRepairPinsBtn.disabled = false;
