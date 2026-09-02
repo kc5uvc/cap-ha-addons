@@ -29,10 +29,16 @@ from edge.ha.locks import lock_entity_for_door
 
 _FIRST_USER_SLOT = FIRST_USER_SLOT
 _MAX_SLOT = MAX_USER_SLOT
-_HA_USERCODE_TIMEOUT_S = 45.0
+_HA_USERCODE_TIMEOUT_S = 90.0
 # Yale/Schlage drop back-to-back usercode CC commands; pause between sets.
 _USERCODE_CMD_GAP_S = 2.0
+# Brief pause between CC gets during bulk live refresh (audit Check).
 _USERCODE_REFRESH_GAP_S = 0.5
+# After set/clear, Yale S0 often needs several seconds before User Code get
+# returns the new value (KeyMaster waits ~60s on sensors). Probe with backoff.
+_USERCODE_VERIFY_WAITS_S = (2.0, 5.0, 10.0)
+# Retries when set HTTP-OKs but live verify still empty / wrong.
+_USERCODE_SET_ATTEMPTS = 3
 # User Code command class (Z-Wave).
 _USER_CODE_CC = 99
 
@@ -90,15 +96,10 @@ def _refresh_slot_from_node(
     return slots, None
 
 
-def _verify_slot_fingerprint(
-    ha: HaClient, entity: str, slot: int, expect_fp: Optional[str]
+def _slot_matches_expect(
+    actual: Dict[str, Any], expect_fp: Optional[str]
 ) -> Tuple[bool, Optional[str]]:
-    """After set: live-refresh slot and compare fingerprint (None = expect empty)."""
-    _usercode_pause(_USERCODE_REFRESH_GAP_S)
-    slots, err = _refresh_slot_from_node(ha, entity, slot)
-    if err:
-        return False, err
-    actual = slots.get(int(slot)) or {}
+    """Compare one parsed slot dict to expected fingerprint (None = empty)."""
     if expect_fp is None:
         if actual.get("in_use") and actual.get("code_fp"):
             return False, "slot_still_occupied"
@@ -108,6 +109,78 @@ def _verify_slot_fingerprint(
     if actual.get("code_fp") != expect_fp:
         return False, "slot_fp_mismatch"
     return True, None
+
+
+def _verify_slot_fingerprint(
+    ha: HaClient,
+    entity: str,
+    slot: int,
+    expect_fp: Optional[str],
+    *,
+    waits: Optional[Tuple[float, ...]] = None,
+) -> Tuple[bool, Optional[str]]:
+    """After set/clear: live-refresh with backoff and compare fingerprint.
+
+    expect_fp None = expect empty. Soft mismatches (empty/wrong/still occupied)
+    re-probe across waits; hard refresh errors return immediately.
+    """
+    schedule = waits if waits is not None else _USERCODE_VERIFY_WAITS_S
+    last_err: Optional[str] = None
+    for wait in schedule:
+        _usercode_pause(float(wait))
+        slots, err = _refresh_slot_from_node(ha, entity, slot)
+        if err:
+            return False, err
+        actual = slots.get(int(slot)) or {}
+        ok, verr = _slot_matches_expect(actual, expect_fp)
+        if ok:
+            return True, None
+        last_err = verr
+    return False, last_err or "slot_unverified"
+
+
+def _set_usercode_via_cc(ha: HaClient, entity: str, slot: int, pin: str) -> Tuple[Any, int]:
+    """Fallback write path: User Code CC set(userId, userCode) via invoke_cc_api."""
+    return ha.invoke_cc_api(
+        entity,
+        command_class=_USER_CODE_CC,
+        method_name="set",
+        parameters=[int(slot), str(pin)],
+    )
+
+
+def _set_and_verify_usercode(
+    ha: HaClient, entity: str, slot: int, pin: str, fp: str
+) -> Tuple[bool, Optional[str], int]:
+    """Set PIN then live-verify; retry with CC set if verify stays empty/wrong.
+
+    Returns (ok, error, attempts_used).
+    """
+    last_err: Optional[str] = None
+    attempts = 0
+    for attempt in range(int(_USERCODE_SET_ATTEMPTS)):
+        attempts = attempt + 1
+        if attempt == 0 or not hasattr(ha, "invoke_cc_api"):
+            body, status = ha.set_lock_usercode(entity, slot, pin)
+        else:
+            # Retry path: direct CC set — some Yale/S0 nodes accept this when
+            # zwave_js.set_lock_usercode reports success but never sticks.
+            try:
+                body, status = _set_usercode_via_cc(ha, entity, slot, pin)
+            except Exception as exc:
+                last_err = f"cc_set:{str(exc)[:80]}"
+                body, status = ha.set_lock_usercode(entity, slot, pin)
+        if not (200 <= int(status or 0) < 300):
+            last_err = _ha_err_hint(body, status, "set")
+            continue
+        verified, verr = _verify_slot_fingerprint(ha, entity, slot, fp)
+        if verified:
+            return True, None, attempts
+        last_err = verr or "set_unverified"
+        if last_err not in ("slot_empty_after_set", "slot_fp_mismatch"):
+            break
+        _usercode_pause()
+    return False, last_err, attempts
 
 
 def _live_refresh_expected_slots(
@@ -258,6 +331,8 @@ def _relocate_cap_pin_off_slot_1(
 
     Only clears when slot 1 fingerprint matches an in-window desired user assigned
     to site slot 2+. Never clears unknown slot-1 codes (may be OEM/programming).
+    Clear HTTP success is not enough — live-verify the CAP PIN is gone (Yale clear
+    often no-ops).
     """
     fp1 = _slot1_fingerprint(lock_slots)
     if not fp1:
@@ -269,9 +344,16 @@ def _relocate_cap_pin_off_slot_1(
         if site_slot is None or int(site_slot) < _FIRST_USER_SLOT:
             continue
         body, status = ha.clear_lock_usercode(entity, 1)
-        if 200 <= int(status or 0) < 300:
+        if not (200 <= int(status or 0) < 300):
+            return 0, _ha_err_hint(body, status, "clear slot 1")
+        verified, verr = _verify_slot_fingerprint(ha, entity, 1, None)
+        if verified:
             return 1, None
-        return 0, _ha_err_hint(body, status, "clear slot 1")
+        # Still holds the CAP PIN — Z-Wave clear lied.
+        slots_after, _ = _refresh_slot_from_node(ha, entity, 1)
+        if _slot1_fingerprint(slots_after) == fp1:
+            return 0, "slot1_clear_failed_keypad_delete_required"
+        return 0, verr or "slot1_clear_unverified"
     return 0, None
 
 
@@ -815,7 +897,13 @@ def audit_door_usercodes(
             )
         elif status == "missing_on_lock":
             entry["hint"] = (
-                "CAP set failed verify or lock offline — wake lock, Check with live refresh"
+                "Set did not stick (empty after verify) — wake lock (Alive), "
+                "Force rewrite again; keypad-delete slot 1 duplicates first"
+            )
+        elif status == "mismatch":
+            entry["hint"] = (
+                "Lock slot has a different code — Force rewrite overwrites; "
+                "if still wrong after Alive, re-interview node"
             )
         result["users"].append(entry)
 
@@ -928,6 +1016,7 @@ def reconcile_door_usercodes(
 
     summary["verified"] = 0
     summary["verify_failed"] = 0
+    summary["set_attempts"] = 0
 
     for uid, slot in sorted(site_slots.items()):
         if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
@@ -985,18 +1074,12 @@ def reconcile_door_usercodes(
             summary["unchanged"] += 1
             continue
 
-        body, status = ha.set_lock_usercode(entity, slot, pin)
-        ok = 200 <= int(status or 0) < 300
-        err = None if ok else _ha_err_hint(body, status, "set")
-        verified = False
+        ok, err, attempts = _set_and_verify_usercode(ha, entity, slot, pin, fp)
+        summary["set_attempts"] += int(attempts or 0)
         if ok:
-            verified, verr = _verify_slot_fingerprint(ha, entity, slot, fp)
-            if not verified:
-                ok = False
-                err = verr or "set_unverified"
-                summary["verify_failed"] += 1
-            else:
-                summary["verified"] += 1
+            summary["verified"] += 1
+        else:
+            summary["verify_failed"] += 1
         _upsert_door_sync(
             conn,
             door_id=door_id,
