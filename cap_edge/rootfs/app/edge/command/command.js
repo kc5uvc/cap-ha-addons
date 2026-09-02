@@ -2133,6 +2133,13 @@
           if (Number(sync.missing_wrap || 0) > 0) {
             line += ` · ${sync.missing_wrap} need re-enter`;
           }
+          if (
+            sync.site_slots != null &&
+            sync.desired != null &&
+            Number(sync.site_slots) < Number(sync.desired)
+          ) {
+            line += ` · ${Number(sync.desired) - Number(sync.site_slots)} need site slot`;
+          }
         }
         const audit = st.usercode_audit || {};
         if (audit.audited_at != null) {
@@ -2142,6 +2149,9 @@
             line += " · Audit 100%";
           } else {
             line += ` · Audit ${Math.round(Number(audit.match_pct) || 0)}%`;
+            if (Number(audit.unassigned || 0) > 0) {
+              line += ` (${audit.unassigned} unassigned)`;
+            }
           }
         }
         if (st.battery_pct != null && st.battery_pct !== "") {
@@ -3335,6 +3345,9 @@
         if (a.missing_on_lock) parts.push(`missing ${a.missing_on_lock}`);
         if (a.extra_on_lock) parts.push(`extra ${a.extra_on_lock}`);
         if (a.unverifiable) parts.push(`unverifiable ${a.unverifiable}`);
+        if (a.unassigned) {
+          parts.push(`${a.unassigned} unassigned (cloud site slots — phone-home)`);
+        }
       }
       if (data.repair && data.repair.skipped !== "already_ok") {
         const r = data.repair || {};
@@ -3342,6 +3355,7 @@
         if (r.set) rp.push(`set ${r.set}`);
         if (r.cleared) rp.push(`cleared ${r.cleared}`);
         if (r.errors) rp.push(`errors ${r.errors}`);
+        if (r.no_site_slot) rp.push(`${r.no_site_slot} had no site slot`);
         if (rp.length) parts.push(`rewrite: ${rp.join(", ")}`);
       }
       setConn("ok", "Live");

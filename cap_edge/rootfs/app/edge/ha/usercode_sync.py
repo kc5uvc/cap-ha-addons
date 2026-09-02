@@ -671,6 +671,8 @@ def reconcile_door_usercodes(
         )
         desired = _desired_pin_users(conn, door_id, site_tz, pepper)
 
+    summary["no_site_slot"] = sum(1 for uid in desired if uid not in site_slots)
+
     if rewrite_lock:
         summary["rewrite_cleared"] = _clear_cap_managed_slots(ha, entity)
         sync_state = {}
