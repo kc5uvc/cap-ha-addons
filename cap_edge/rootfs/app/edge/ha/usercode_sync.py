@@ -36,7 +36,8 @@ _USERCODE_CMD_GAP_S = 2.0
 _USERCODE_REFRESH_GAP_S = 0.5
 # After set/clear, Yale S0 often needs several seconds before User Code get
 # returns the new value (KeyMaster waits ~60s on sensors). Probe with backoff.
-_USERCODE_VERIFY_WAITS_S = (8.0, 15.0, 20.0)  # cumulative ~8/23/43s (garage UI lag)
+_USERCODE_VERIFY_WAITS_S = (8.0, 15.0, 20.0, 25.0)  # cumulative ~68s
+_USERCODE_LATE_VERIFY_WAIT_S = 20.0  # final settle read; no re-set (Yale lag)
 # Retries when set HTTP-OKs but live verify still empty / wrong.
 _USERCODE_SET_ATTEMPTS = 3
 # User Code command class (Z-Wave).
@@ -250,6 +251,19 @@ def _set_and_verify_usercode(
         if last_err not in ("slot_empty_after_set", "slot_fp_mismatch"):
             break
         _usercode_pause()
+    # Yale often finishes after the last probe (garage: table filled after CAP
+    # already reported empty). One settle re-read — do not re-set (in-flight write).
+    if last_err == "slot_empty_after_set":
+        verified, verr = _verify_slot_fingerprint(
+            ha,
+            entity,
+            slot,
+            fp,
+            waits=(float(_USERCODE_LATE_VERIFY_WAIT_S),),
+        )
+        if verified:
+            return True, None, attempts
+        last_err = verr or last_err
     return False, last_err, attempts
 
 
@@ -963,8 +977,8 @@ def audit_door_usercodes(
             )
         elif status == "missing_on_lock":
             entry["hint"] = (
-                "Set did not stick (empty after verify) — wake lock (Alive), "
-                "Force rewrite again; keypad-delete slot 1 duplicates first"
+                "Empty at verify — code may still land (Yale lag); Check again "
+                "after ~60s, or wake lock and Force rewrite; keypad-delete slot 1 first"
             )
         elif status == "mismatch":
             entry["hint"] = (
