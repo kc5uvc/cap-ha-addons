@@ -29,18 +29,21 @@ from edge.ha.locks import lock_entity_for_door
 
 _FIRST_USER_SLOT = FIRST_USER_SLOT
 _MAX_SLOT = MAX_USER_SLOT
-_HA_USERCODE_TIMEOUT_S = 90.0
+_HA_USERCODE_TIMEOUT_S = 120.0
 # Yale/Schlage drop back-to-back usercode CC commands; pause between sets.
 _USERCODE_CMD_GAP_S = 2.0
 # Brief pause between CC gets during bulk live refresh (audit Check).
 _USERCODE_REFRESH_GAP_S = 0.5
 # After set/clear, Yale S0 often needs several seconds before User Code get
 # returns the new value (KeyMaster waits ~60s on sensors). Probe with backoff.
-_USERCODE_VERIFY_WAITS_S = (2.0, 5.0, 10.0)
+_USERCODE_VERIFY_WAITS_S = (8.0, 15.0, 20.0)  # cumulative ~8/23/43s (garage UI lag)
 # Retries when set HTTP-OKs but live verify still empty / wrong.
 _USERCODE_SET_ATTEMPTS = 3
 # User Code command class (Z-Wave).
 _USER_CODE_CC = 99
+# UserIDStatus (Z-Wave User Code CC): Available clears the slot (Z-Wave JS UI path).
+_USER_ID_STATUS_AVAILABLE = 0
+_USER_ID_STATUS_ENABLED = 1
 
 
 def _is_cap_proxy_lock(entity: str) -> bool:
@@ -140,13 +143,80 @@ def _verify_slot_fingerprint(
 
 
 def _set_usercode_via_cc(ha: HaClient, entity: str, slot: int, pin: str) -> Tuple[Any, int]:
-    """Fallback write path: User Code CC set(userId, userCode) via invoke_cc_api."""
+    """Fallback write: User Code CC set(userId, Enabled, userCode) via invoke_cc_api."""
     return ha.invoke_cc_api(
         entity,
         command_class=_USER_CODE_CC,
         method_name="set",
-        parameters=[int(slot), str(pin)],
+        parameters=[int(slot), int(_USER_ID_STATUS_ENABLED), str(pin)],
     )
+
+
+def _clear_usercode_via_available(
+    ha: HaClient, entity: str, slot: int
+) -> Tuple[Any, int]:
+    """Clear a slot the way Z-Wave JS UI does: set UserIDStatus to Available (0).
+
+    Shop garage: HA clear_lock_usercode returns 200 but leaves the code; setting
+    Status=Available in Z-Wave JS UI pushes to the lock and the code vanishes
+    after ~10–15s.
+    """
+    return ha.invoke_cc_api(
+        entity,
+        command_class=_USER_CODE_CC,
+        method_name="set",
+        parameters=[int(slot), int(_USER_ID_STATUS_AVAILABLE)],
+    )
+
+
+def _clear_and_verify_usercode(
+    ha: HaClient, entity: str, slot: int
+) -> Tuple[bool, Optional[str]]:
+    """Clear one slot then live-verify empty.
+
+    Prefer User Code CC set(..., Available). Fall back to CC clear(userId), then
+    HA clear_lock_usercode. Yale often no-ops the HA clear service.
+    """
+    last_err: Optional[str] = None
+
+    if hasattr(ha, "invoke_cc_api"):
+        try:
+            body, status = _clear_usercode_via_available(ha, entity, slot)
+        except Exception as exc:
+            last_err = f"cc_available:{str(exc)[:80]}"
+            body, status = {}, 0
+        if 200 <= int(status or 0) < 300:
+            verified, verr = _verify_slot_fingerprint(ha, entity, slot, None)
+            if verified:
+                return True, None
+            last_err = verr or "clear_unverified"
+        elif status:
+            last_err = _ha_err_hint(body, status, "clear Available")
+
+        # Second try: User Code CC clear(userId)
+        try:
+            body, status = ha.invoke_cc_api(
+                entity,
+                command_class=_USER_CODE_CC,
+                method_name="clear",
+                parameters=[int(slot)],
+            )
+        except Exception as exc:
+            last_err = last_err or f"cc_clear:{str(exc)[:80]}"
+            body, status = {}, 0
+        if 200 <= int(status or 0) < 300:
+            verified, verr = _verify_slot_fingerprint(ha, entity, slot, None)
+            if verified:
+                return True, None
+            last_err = verr or "clear_unverified"
+
+    body, status = ha.clear_lock_usercode(entity, slot)
+    if not (200 <= int(status or 0) < 300):
+        return False, last_err or _ha_err_hint(body, status, "clear")
+    verified, verr = _verify_slot_fingerprint(ha, entity, slot, None)
+    if verified:
+        return True, None
+    return False, verr or last_err or "clear_unverified"
 
 
 def _set_and_verify_usercode(
@@ -343,17 +413,14 @@ def _relocate_cap_pin_off_slot_1(
         site_slot = site_slots.get(uid)
         if site_slot is None or int(site_slot) < _FIRST_USER_SLOT:
             continue
-        body, status = ha.clear_lock_usercode(entity, 1)
-        if not (200 <= int(status or 0) < 300):
-            return 0, _ha_err_hint(body, status, "clear slot 1")
-        verified, verr = _verify_slot_fingerprint(ha, entity, 1, None)
-        if verified:
+        ok, err = _clear_and_verify_usercode(ha, entity, 1)
+        if ok:
             return 1, None
-        # Still holds the CAP PIN — Z-Wave clear lied.
+        # Still holds the CAP PIN — Available/clear did not stick.
         slots_after, _ = _refresh_slot_from_node(ha, entity, 1)
         if _slot1_fingerprint(slots_after) == fp1:
             return 0, "slot1_clear_failed_keypad_delete_required"
-        return 0, verr or "slot1_clear_unverified"
+        return 0, err or "slot1_clear_unverified"
     return 0, None
 
 
@@ -515,16 +582,15 @@ def _ha_err_hint(body: Any, status: int, action: str) -> str:
 
 
 def _clear_cap_managed_slots(ha: HaClient, entity: str) -> int:
-    """Clear slots 2–30 (never slot 1). Prefer set-overwrite on Schlage — clear often no-ops.
+    """Clear slots 2–30 (never slot 1) via Available status + verify.
 
     Kept for deny-all / out-of-window paths. Force rewrite does **not** call this
-    (Shop patio: set_lock_usercode sticks; clear_lock_usercode returns 200 but
-    leaves the code on the lock).
+    (set-overwrite is preferred for bulk rewrite).
     """
     cleared = 0
     for slot in range(_FIRST_USER_SLOT, _MAX_SLOT + 1):
-        body, status = ha.clear_lock_usercode(entity, slot)
-        if 200 <= int(status or 0) < 300:
+        ok, _err = _clear_and_verify_usercode(ha, entity, slot)
+        if ok:
             cleared += 1
         _usercode_pause()
     return cleared
@@ -1024,30 +1090,16 @@ def reconcile_door_usercodes(
         want = desired.get(uid)
         prev = sync_state.get(uid)
         if deny_all or not want:
-            body, status = ha.clear_lock_usercode(entity, slot)
-            ok = 200 <= int(status or 0) < 300
+            # Yale: HA clear_lock_usercode often no-ops — use Available status.
+            ok, err = _clear_and_verify_usercode(ha, entity, slot)
             if ok:
-                # Yale clear often no-ops — verify empty when possible.
-                verified, verr = _verify_slot_fingerprint(ha, entity, slot, None)
-                if verified:
-                    _delete_door_sync(conn, door_id, uid)
-                    summary["cleared"] += 1
-                    summary["verified"] += 1
-                else:
-                    summary["errors"] += 1
-                    summary["verify_failed"] += 1
-                    summary["last_error"] = verr or "clear_unverified"
-                    _upsert_door_sync(
-                        conn,
-                        door_id=door_id,
-                        user_id=uid,
-                        cred_hash=(prev or {}).get("cred_hash"),
-                        code_fp=(prev or {}).get("code_fp"),
-                        ok=False,
-                        error=summary["last_error"],
-                    )
+                _delete_door_sync(conn, door_id, uid)
+                summary["cleared"] += 1
+                summary["verified"] += 1
             else:
-                err = _ha_err_hint(body, status, "clear")
+                summary["errors"] += 1
+                summary["verify_failed"] += 1
+                summary["last_error"] = err or "clear_unverified"
                 _upsert_door_sync(
                     conn,
                     door_id=door_id,
@@ -1055,10 +1107,8 @@ def reconcile_door_usercodes(
                     cred_hash=(prev or {}).get("cred_hash"),
                     code_fp=(prev or {}).get("code_fp"),
                     ok=False,
-                    error=err,
+                    error=summary["last_error"],
                 )
-                summary["errors"] += 1
-                summary["last_error"] = err
             _usercode_pause()
             continue
 
