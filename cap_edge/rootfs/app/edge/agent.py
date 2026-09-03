@@ -1097,6 +1097,26 @@ def main() -> int:
             log=lambda m: print(m, flush=True),
         )
 
+        def _on_lock_online_usercode(door_id: str) -> None:
+            """When a Z-Wave lock returns Alive, retry queued PIN sync."""
+            try:
+                deny = bool(state.runtime.is_deny_all(door_id))
+            except Exception:
+                deny = False
+            try:
+                command._queue_lock_usercode_reconcile(door_id, deny_all=deny)
+                print(
+                    f"[usercode] queued retry after ha_lock_online door={door_id}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"[usercode] online retry failed door={door_id}: {exc}",
+                    file=sys.stderr,
+                )
+
+        lock_telemetry.on_lock_online = _on_lock_online_usercode
+
         def _urgent_lock_flush():
             token = state.get("edge_token")
 

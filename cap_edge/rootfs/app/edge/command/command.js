@@ -340,6 +340,11 @@
       lines.push(`Slots match ${Math.round(Number(a.match_pct) || 0)}%.`);
       if (a.matched != null) lines.push(`Matched: ${a.matched}/${a.desired || 0}`);
       if (a.mismatched) lines.push(`Mismatch on lock: ${a.mismatched}`);
+      if (a.pending_settle) {
+        lines.push(
+          `Settling on lock (RF/Yale lag): ${a.pending_settle} — Check again in ~60s; auto-retries when Alive`
+        );
+      }
       if (a.missing_on_lock) lines.push(`Missing on lock (readback): ${a.missing_on_lock}`);
       if (a.extra_on_lock) lines.push(`Extra codes on lock: ${a.extra_on_lock}`);
       if (a.unverifiable) lines.push(`Could not verify: ${a.unverifiable}`);
@@ -369,9 +374,13 @@
       const bits = [];
       if (r.set) bits.push(`set ${r.set}`);
       if (r.verified) bits.push(`verified ${r.verified}`);
+      if (r.pending_settle) bits.push(`pending settle ${r.pending_settle}`);
       if (r.verify_failed) bits.push(`verify failed ${r.verify_failed}`);
       if (r.cleared) bits.push(`cleared ${r.cleared}`);
-      if (r.rewrite_mode === "set_overwrite") bits.push("overwrite mode (no bulk clear)");
+      if (r.queued) bits.push(`queued ${r.queued} (lock Dead — retry on Alive)`);
+      if (r.rewrite_mode === "set_overwrite" || r.rewrite_mode === "set_overwrite_stale") {
+        bits.push(r.rewrite_mode === "set_overwrite_stale" ? "stale-only overwrite" : "overwrite mode (no bulk clear)");
+      }
       if (r.rewrite_cleared) bits.push(`cleared ${r.rewrite_cleared} slots first`);
       if (r.slot1_cleared) bits.push(`cleared slot 1 duplicate`);
       if (r.slot1_clear_error) bits.push(`slot 1 clear failed: ${String(r.slot1_clear_error).slice(0, 80)}`);
@@ -382,7 +391,18 @@
       if (r.last_error) bits.push(String(r.last_error).slice(0, 120));
       if (bits.length) lines.push(`Rewrite: ${bits.join(", ")}.`);
     }
-    const kind = a.error ? "bad" : a.ok ? "ok" : "warn";
+    // Soft warn when only pending settle remains (RF lag), else bad if hard errors.
+    let kind = a.error ? "bad" : a.ok ? "ok" : "warn";
+    if (
+      !a.ok
+      && !a.error
+      && Number(a.pending_settle || 0) > 0
+      && !Number(a.mismatched || 0)
+      && !Number(a.missing_on_lock || 0)
+      && !Number(a.blocked_by_slot_1 || 0)
+    ) {
+      kind = "warn";
+    }
     return { lines, kind, audit: a };
   }
 
@@ -3479,12 +3499,14 @@
     if (repair) {
       openBusyModal(
         `Rewriting ${doorLabel} PINs…`,
-        `Clearing CAP slots 2–30 on ${entity}, then pushing in-window PINs via Z-Wave.\n\nThis usually takes 1–2 minutes. Keep this page open until you see the result.`
+        `Retrying stale/pending CAP slots on ${entity} (set-overwrite; slot 1 left alone).\n\n`
+          + `Yale/S0 can take ~60s per slot under weak RF. Keep this page open until you see the result.`
       );
     } else {
       openBusyModal(
         `Checking ${doorLabel} slots…`,
-        `Reading keypad slots from ${entity} and comparing fingerprints to CAP.\n\nCodes are never shown.`
+        `Reading keypad slots from ${entity} and comparing fingerprints to CAP.\n\n`
+          + `Codes are never shown. If RF is weak, empty slots may still be settling — Check again in ~60s.`
       );
     }
     try {
@@ -3535,8 +3557,9 @@
       }
       if (
         !confirm(
-          "Force rewrite CAP-managed keypad slots from current rights/schedules?\n\n"
-          + "Use after Check shows a mismatch. Master / slot 1 is left alone. Codes are never shown."
+          "Retry stale / pending CAP keypad slots from current rights/schedules?\n\n"
+          + "Only slots that failed or are still settling are rewritten (RF-friendly). "
+          + "Master / slot 1 is left alone. Codes are never shown."
         )
       ) {
         return;

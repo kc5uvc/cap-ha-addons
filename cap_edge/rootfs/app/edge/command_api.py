@@ -842,13 +842,14 @@ class CommandApi:
         )
         repair_summary = None
         if repair and not audit.get("ok") and not audit.get("error"):
+            # Stale/pending only (force=False) — RF-friendly; full re-set needs force=True.
             repair_summary = reconcile_door_usercodes(
                 self.replica,
                 self.data_dir,
                 door,
                 pepper,
                 deny_all=deny,
-                force=True,
+                force=False,
                 rewrite_lock=True,
             )
             audit = audit_door_usercodes(
@@ -872,6 +873,7 @@ class CommandApi:
             "synced": info.get("synced"),
             "failed": info.get("failed"),
             "pending": info.get("pending"),
+            "pending_settle": info.get("pending_settle"),
             "missing_wrap": info.get("missing_wrap"),
             "site_slots": info.get("site_slots"),
             "supported": info.get("supported"),
@@ -887,6 +889,7 @@ class CommandApi:
             "matched": audit.get("matched"),
             "mismatched": audit.get("mismatched"),
             "missing_on_lock": audit.get("missing_on_lock"),
+            "pending_settle": audit.get("pending_settle"),
             "extra_on_lock": audit.get("extra_on_lock"),
             "unverifiable": audit.get("unverifiable"),
             "unassigned": audit.get("unassigned"),

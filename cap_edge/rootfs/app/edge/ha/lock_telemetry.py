@@ -233,6 +233,7 @@ class LockTelemetryService:
         urgent_flush: Optional[Callable[[], None]] = None,
         get_meta: Optional[Callable[[str, Any], Any]] = None,
         log: Optional[Callable[[str], None]] = None,
+        on_lock_online: Optional[Callable[[str], None]] = None,
     ):
         self.data_dir = data_dir
         self.conn = replica_conn
@@ -243,6 +244,8 @@ class LockTelemetryService:
         self.urgent_flush = urgent_flush
         self.get_meta = get_meta or (lambda k, d=None: d)
         self._log = log or (lambda m: print(m))
+        self.on_lock_online = on_lock_online
+        self._online_retry_at: Dict[str, float] = {}
         self._aux: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
         self._aux_at = 0.0
         self._lock_device: Dict[str, str] = {}  # lock_entity -> device_id
@@ -554,6 +557,17 @@ class LockTelemetryService:
                         user_id=None,
                         user_hint="Z-Wave",
                     )
+                    # Retry queued PIN sync (pending_settle / ha_lock_unavailable).
+                    cb = getattr(self, "on_lock_online", None)
+                    if callable(cb):
+                        now_m = time.monotonic()
+                        last = float(self._online_retry_at.get(door_id) or 0)
+                        if now_m - last >= 30.0:
+                            self._online_retry_at[door_id] = now_m
+                            try:
+                                cb(str(door_id))
+                            except Exception as exc:
+                                self._log(f"[lock-telemetry] on_lock_online: {exc}")
                 elif new_st == "unlocked" and old_st == "locked":
                     if not self._recently_emitted(door_id):
                         self._emit_access(

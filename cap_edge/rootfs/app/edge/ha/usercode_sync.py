@@ -31,7 +31,7 @@ _FIRST_USER_SLOT = FIRST_USER_SLOT
 _MAX_SLOT = MAX_USER_SLOT
 _HA_USERCODE_TIMEOUT_S = 120.0
 # Yale/Schlage drop back-to-back usercode CC commands; pause between sets.
-_USERCODE_CMD_GAP_S = 2.0
+_USERCODE_CMD_GAP_S = 3.0  # S0 Nonce storms — wider gap between slot ops
 # Brief pause between CC gets during bulk live refresh (audit Check).
 _USERCODE_REFRESH_GAP_S = 0.5
 # After set/clear, Yale S0 often needs several seconds before User Code get
@@ -45,6 +45,19 @@ _USER_CODE_CC = 99
 # UserIDStatus (Z-Wave User Code CC): Available clears the slot (Z-Wave JS UI path).
 _USER_ID_STATUS_AVAILABLE = 0
 _USER_ID_STATUS_ENABLED = 1
+# Soft RF/Yale lag — HTTP OK but live verify empty/wrong; retry later, not hard fail.
+_PENDING_SETTLE_ERRORS = frozenset(
+    {
+        "pending_settle",
+        "slot_empty_after_set",
+        "slot_fp_mismatch",
+        "slot_still_occupied",
+        "clear_unverified",
+        "set_unverified",
+    }
+)
+_ERR_PENDING_SETTLE = "pending_settle"
+_ERR_LOCK_UNAVAILABLE = "ha_lock_unavailable"
 
 
 def _is_cap_proxy_lock(entity: str) -> bool:
@@ -55,6 +68,17 @@ def _is_cap_proxy_lock(entity: str) -> bool:
 
 def _usercode_pause(seconds: Optional[float] = None) -> None:
     time.sleep(_USERCODE_CMD_GAP_S if seconds is None else float(seconds))
+
+
+def _is_pending_settle_error(err: Optional[str]) -> bool:
+    """True when the write likely landed (or is in flight) but verify raced RF lag."""
+    e = (err or "").strip()
+    if e in _PENDING_SETTLE_ERRORS:
+        return True
+    low = e.lower()
+    if "refresh slot" in low or "timed out" in low:
+        return True
+    return False
 
 
 def _lock_entity_alive(ha: HaClient, entity: str) -> Tuple[bool, str]:
@@ -693,6 +717,7 @@ def door_usercode_sync_info(
             pending = 0
             synced = 0
             failed = 0
+            pending_settle = 0
             for uid, want in desired.items():
                 slot = site_slots.get(uid)
                 if slot is None:
@@ -708,12 +733,17 @@ def door_usercode_sync_info(
                 else:
                     pending += 1
                     if prev and not prev.get("last_sync_ok"):
-                        failed += 1
+                        err = str(prev.get("last_error") or "")
+                        if err in (_ERR_PENDING_SETTLE, _ERR_LOCK_UNAVAILABLE) or _is_pending_settle_error(err):
+                            pending_settle += 1
+                        else:
+                            failed += 1
             info["synced"] = synced
             info["failed"] = failed
-            info["slots_used"] = synced + failed
+            info["pending_settle"] = pending_settle
+            info["slots_used"] = synced + failed + pending_settle
             info["pending"] = pending
-            if pending or failed or info["missing_wrap"]:
+            if pending or failed or pending_settle or info["missing_wrap"]:
                 info["stale"] = True
     elif sync_rows:
         info["synced"] = sum(
@@ -852,7 +882,7 @@ def audit_door_usercodes(
         result["error"] = "ha_lock_unavailable"
         result["note"] = (
             f"Lock entity not ready ({alive_detail}) — Z-Wave node may be Dead; "
-            "wake the lock / re-interview, then Check again."
+            "PIN sync is queued and will retry when Alive."
         )
         return result
 
@@ -895,6 +925,8 @@ def audit_door_usercodes(
         return result
 
     matched = mismatched = missing = unverifiable = blocked_by_slot_1 = 0
+    pending_settle_n = 0
+    sync_rows = _load_door_sync(conn, door_id)
     fp1 = _slot1_fingerprint(lock_slots)
     user_status: Dict[int, str] = {}
     for uid in desired:
@@ -951,6 +983,23 @@ def audit_door_usercodes(
         extra += 1
         result["slots"].append({"slot": slot, "status": "extra_on_lock"})
 
+    # Soft RF: empty readback after a recent accepted write → pending_settle.
+    for uid, st in list(user_status.items()):
+        if st != "missing_on_lock":
+            continue
+        prev = sync_rows.get(int(uid)) or {}
+        err = str(prev.get("last_error") or "")
+        if err in (_ERR_PENDING_SETTLE, _ERR_LOCK_UNAVAILABLE) or _is_pending_settle_error(err):
+            user_status[int(uid)] = "pending_settle"
+            pending_settle_n += 1
+            if missing > 0:
+                missing -= 1
+            for row in result["slots"]:
+                if row.get("user_id") == int(uid) and row.get("status") == "missing_on_lock":
+                    row["status"] = "pending_settle"
+                    break
+
+    result["pending_settle"] = pending_settle_n
     result["matched"] = matched
     result["mismatched"] = mismatched
     result["missing_on_lock"] = missing + int(result["unassigned"])
@@ -975,14 +1024,19 @@ def audit_door_usercodes(
                 "PIN stuck in slot 1; Z-Wave clear often fails on Yale/Schlage — "
                 "delete on keypad (programming code), then overwrite site slot"
             )
+        elif status == "pending_settle":
+            entry["hint"] = (
+                "Write accepted; lock still settling (RF/Yale lag) — Check again "
+                "in ~60s; auto-retries when Alive"
+            )
         elif status == "missing_on_lock":
             entry["hint"] = (
-                "Empty at verify — code may still land (Yale lag); Check again "
-                "after ~60s, or wake lock and Force rewrite; keypad-delete slot 1 first"
+                "Empty on readback — may still be settling; Check again after ~60s, "
+                "or Push stale slots when Alive; keypad-delete slot 1 duplicates first"
             )
         elif status == "mismatch":
             entry["hint"] = (
-                "Lock slot has a different code — Force rewrite overwrites; "
+                "Lock slot has a different code — Force rewrite retries stale slots; "
                 "if still wrong after Alive, re-interview node"
             )
         result["users"].append(entry)
@@ -1013,9 +1067,9 @@ def reconcile_door_usercodes(
 ) -> Dict[str, Any]:
     """Sync site-owned slots to one lock. Never writes slot 1.
 
-    rewrite_lock: Force rewrite — re-set every in-window PIN via overwrite
-    (Schlage clear often no-ops; do not bulk-clear first).
-    force: re-set in-window PINs even when local sync state looks OK.
+    rewrite_lock: Force rewrite — set-overwrite mode + slot-1 relocate; with
+    force=False only retries stale/pending slots (RF-friendly).
+    force: also re-set slots that already look OK (full rewrite).
     """
     door_id = str(door["door_id"])
     entity = (door.get("ha_lock_entity_id") or "").strip()
@@ -1050,14 +1104,6 @@ def reconcile_door_usercodes(
     ha = client or HaClient(cfg, timeout=_HA_USERCODE_TIMEOUT_S)
     alive, alive_detail = _lock_entity_alive(ha, entity)
     summary["ha_lock_state"] = alive_detail
-    if not alive:
-        summary["errors"] += 1
-        summary["error"] = "ha_lock_unavailable"
-        summary["skipped"] = "ha_lock_unavailable"
-        summary["last_error"] = (
-            f"Lock not ready ({alive_detail}) — refuse usercode writes while Dead/unavailable"
-        )
-        return summary
     site_id = door.get("site_id")
     site_tz = _site_tz(conn, site_id)
     site_slots = _load_site_slots(conn, site_id)
@@ -1066,6 +1112,37 @@ def reconcile_door_usercodes(
         if uid not in site_slots:
             _delete_door_sync(conn, door_id, uid)
             sync_state.pop(uid, None)
+    if not alive:
+        # Queue desired slots for retry when ha_lock_online fires / next phone-home.
+        if deny_all:
+            desired_q: Dict[int, Dict[str, Any]] = {}
+        else:
+            desired_q = _desired_pin_users(conn, door_id, site_tz, pepper)
+        queued = 0
+        for uid, want in desired_q.items():
+            if uid not in site_slots:
+                continue
+            slot = int(site_slots[uid])
+            if slot < _FIRST_USER_SLOT or slot > _MAX_SLOT:
+                continue
+            prev = sync_state.get(uid) or {}
+            _upsert_door_sync(
+                conn,
+                door_id=door_id,
+                user_id=uid,
+                cred_hash=want.get("cred_hash") or prev.get("cred_hash"),
+                code_fp=want.get("code_fp") or prev.get("code_fp"),
+                ok=False,
+                error=_ERR_LOCK_UNAVAILABLE,
+            )
+            queued += 1
+        summary["queued"] = queued
+        summary["error"] = "ha_lock_unavailable"
+        summary["skipped"] = "ha_lock_unavailable"
+        summary["last_error"] = (
+            f"Lock not ready ({alive_detail}) — queued {queued} slot(s) for retry when Alive"
+        )
+        return summary
 
     if deny_all:
         desired: Dict[int, Dict[str, Any]] = {}
@@ -1082,8 +1159,9 @@ def reconcile_door_usercodes(
     if rewrite_lock:
         # Do NOT bulk-clear: Yale/Schlage clear often returns 200 while leaving
         # codes; set_lock_usercode overwrites occupied slots.
-        sync_state = {}
-        summary["rewrite_mode"] = "set_overwrite"
+        # Keep sync_state so Force rewrite only retries stale/pending (RF-friendly).
+        # Pass force=True for a full re-set of every in-window PIN.
+        summary["rewrite_mode"] = "set_overwrite_stale" if not force else "set_overwrite"
         lock_slots, _, _ = read_lock_usercode_slots(ha, entity)
         cleared1, err1 = _relocate_cap_pin_off_slot_1(
             ha, entity, lock_slots, desired, site_slots
@@ -1110,6 +1188,18 @@ def reconcile_door_usercodes(
                 _delete_door_sync(conn, door_id, uid)
                 summary["cleared"] += 1
                 summary["verified"] += 1
+            elif _is_pending_settle_error(err):
+                summary["pending_settle"] = int(summary.get("pending_settle") or 0) + 1
+                summary["last_error"] = _ERR_PENDING_SETTLE
+                _upsert_door_sync(
+                    conn,
+                    door_id=door_id,
+                    user_id=uid,
+                    cred_hash=(prev or {}).get("cred_hash"),
+                    code_fp=(prev or {}).get("code_fp"),
+                    ok=False,
+                    error=_ERR_PENDING_SETTLE,
+                )
             else:
                 summary["errors"] += 1
                 summary["verify_failed"] += 1
@@ -1128,9 +1218,10 @@ def reconcile_door_usercodes(
 
         pin = want["pin"]
         fp = want["code_fp"]
+        # Healthy slot: skip unless force=True (full rewrite). rewrite_lock alone
+        # only retries stale / pending / fp-drift (better under flaky RF).
         if (
             not force
-            and not rewrite_lock
             and prev
             and prev.get("code_fp") == fp
             and prev.get("last_sync_ok")
@@ -1142,22 +1233,43 @@ def reconcile_door_usercodes(
         summary["set_attempts"] += int(attempts or 0)
         if ok:
             summary["verified"] += 1
+            summary["set"] += 1
+            _upsert_door_sync(
+                conn,
+                door_id=door_id,
+                user_id=uid,
+                cred_hash=want.get("cred_hash"),
+                code_fp=fp,
+                ok=True,
+                error=None,
+            )
+        elif _is_pending_settle_error(err):
+            # HTTP OK / in-flight — keep desired fp; Check later or online retry.
+            summary["pending_settle"] = int(summary.get("pending_settle") or 0) + 1
+            summary["set"] += 1  # write was accepted; settle pending
+            summary["last_error"] = _ERR_PENDING_SETTLE
+            _upsert_door_sync(
+                conn,
+                door_id=door_id,
+                user_id=uid,
+                cred_hash=want.get("cred_hash"),
+                code_fp=fp,
+                ok=False,
+                error=_ERR_PENDING_SETTLE,
+            )
         else:
             summary["verify_failed"] += 1
-        _upsert_door_sync(
-            conn,
-            door_id=door_id,
-            user_id=uid,
-            cred_hash=want.get("cred_hash"),
-            code_fp=fp if ok else (prev or {}).get("code_fp"),
-            ok=ok,
-            error=err,
-        )
-        if ok:
-            summary["set"] += 1
-        else:
             summary["errors"] += 1
             summary["last_error"] = err
+            _upsert_door_sync(
+                conn,
+                door_id=door_id,
+                user_id=uid,
+                cred_hash=want.get("cred_hash"),
+                code_fp=(prev or {}).get("code_fp"),
+                ok=False,
+                error=err,
+            )
         _usercode_pause()
 
     return summary
