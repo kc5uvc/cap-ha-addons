@@ -25,20 +25,32 @@ Think of four layers:
 
 | Layer | What it does |
 |--------|----------------|
-| **CAP Admin (cloud)** | Who may enter, when, and which door. Bind Edge. Link Home Assistant users. |
+| **CAP Admin (cloud)** | Who may enter, when, and which door. Link Home Assistant users. Super Admins also bind Edge nodes. |
 | **CAP Edge** | Small agent on your home network (HAOS add-on or Raspberry Pi). Applies rules locally. Syncs keypad PINs. Talks to Home Assistant. |
 | **Home Assistant** | Z-Wave / Zigbee radios, Companion app, dashboards, notifications. Hosts the **CAP Access** integration. |
 | **The door** | Keypad codes on the lock, and/or phone unlock through a CAP lock entity. |
 
 ![How CAP, Edge, Home Assistant, and the door fit together](images/ha_setup/01_system_overview.png)
 
+### Who signs in to CAP Admin (important)
+
+| Role | What you see in CAP Admin |
+|------|---------------------------|
+| **Customer account** (site owner / household admin — not Super Admin) | Only **your** customer. No customer dropdown in the header. No **System** or **Admin** tabs. Users, Doors, Groups, Schedules, and the rest apply only to your account. |
+| **Super Admin** (CAP staff / factory / multi-tenant support) | Header **Customer…** switcher, **+ Add**, **View as…**, plus **System** and **Admin**. You must pick a customer before working on that account. |
+
+![Customer login: no customer switcher in the header](images/ha_setup/10_tenant_header_no_customer_combo.png)
+
+If you are a normal customer login, skip every “select the customer in the header” step in this guide — you are already on your account.
+
 ### What lives where (so you are not hunting)
 
 | Job | Where you do it |
 |-----|------------------|
-| Create users, groups, schedules | CAP Admin |
+| Create users, groups, schedules | CAP Admin (your account) |
 | Map a lock / garage / door sensor | CAP Admin → Doors → **Configure** |
 | Link a person to their Home Assistant account | CAP Admin → Users → **Home Assistant user:** |
+| Bind a new Edge / Pi to a site | **Super Admin** → **System → Edge nodes** (customers do not see System) |
 | Day-to-day phone unlock | Home Assistant Companion on **`lock.cap_*`** |
 | Push / check keypad PINs on Z-Wave | Edge Command on your site Wi‑Fi |
 | Build phone alerts | Home Assistant Wizard on Edge (`/support/ha-automations`) |
@@ -82,15 +94,24 @@ https://github.com/kc5uvc/cap-ha-addons
 2. You should see **CAP Edge pairing** with a **Claim code**.  
 3. Keep that page open.
 
-### 3.3 Bind the Edge in CAP Admin
+### 3.3 Bind the Edge in CAP Admin (Super Admin)
+
+Binding an Edge node is a **Super Admin** job. Customer logins do **not** get the **System** tab or the header customer switcher — they only work inside the customer account they belong to.
 
 ![CAP Admin System tab — Edge nodes bind area](images/ha_setup/09_admin_edge_bind.png)
 
+**If you are Super Admin (installer / CAP staff):**
+
 1. Sign in to CAP Admin.  
-2. Select your customer in the header.  
+2. Select the **customer** in the header (**Customer…**).  
 3. Go to **System**.  
 4. Under **Edge nodes**, enter the **Claim code**, pick the **House** site, give it a name (for example `House Edge`), then **Bind**.  
-5. Return to Ingress. After bind you should see the **Edge API token**. Copy it.
+5. Return to the add-on **Ingress** page. After bind you should see the **Edge API token**. Copy it (or leave Ingress open for the homeowner).
+
+**If you are the homeowner / customer admin:**
+
+1. Install and start the add-on; open **Ingress** and leave the claim code visible for your installer, **or**  
+2. After Super Admin has bound the Edge, open **Ingress** again and copy the **Edge API token** yourself for the CAP Access integration step.
 
 > Tip: Do not bind the House Edge to a Shop site (or the other way around). One Edge, one site.
 
@@ -141,7 +162,7 @@ When this works, Edge can fire `cap_access` events into Home Assistant for Logbo
 
 ![Doors tab in CAP Admin](images/ha_setup/08b_doors_tab.png)
 
-1. Select your customer.  
+1. Sign in to CAP Admin (customer logins are already on their own account; Super Admins select the customer in the header first).  
 2. Open **Doors**.  
 3. Create or pick a door → **Configure**.
 
@@ -340,8 +361,8 @@ Do not run KeyMaster (or another usercode manager) on the same slots CAP owns.
 ## Chapter 11 — End-to-end first-run path (do this once)
 
 1. Install and start **CAP Edge** add-on → copy **Claim code**.  
-2. CAP Admin → **System → Edge nodes → Bind** to House.  
-3. Copy **Edge API token** from Ingress.  
+2. **Super Admin:** CAP Admin → select customer → **System → Edge nodes → Bind** to House. (Customer logins do not see System.)  
+3. Copy **Edge API token** from Ingress (homeowner or installer).  
 4. Install **CAP Access** → Edge URL + token → HA long-lived token.  
 5. **Configure Door** → type Z-Wave/Cover/Zigbee → pick HA entity → Save.  
 6. In HA, confirm devices show **CAP · …** locks (`lock.cap_*`).  
@@ -432,4 +453,5 @@ Always **`lock.cap_*`**.
 | Users tab | `images/ha_setup/07b_users_tab.png` |
 | Home Assistant user field | `images/ha_setup/07_admin_ha_user_link_focus.png` |
 | Configure Door | `images/ha_setup/08_admin_configure_door.png` |
-| Edge bind (System) | `images/ha_setup/09_admin_edge_bind.png` |
+| Edge bind (System, Super Admin) | `images/ha_setup/09_admin_edge_bind.png` |
+| Customer header (no switcher) | `images/ha_setup/10_tenant_header_no_customer_combo.png` |
