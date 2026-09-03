@@ -68,6 +68,14 @@ Commit the updated `cap_edge/rootfs/` (or sync on the HA box before Install).
 
 Command UI: `http://<ha-host>:8080/command/`.
 
+## Z-Wave keypad locks (end-user guide)
+
+How CAP Edge syncs PINs to Z-Wave locks, what S0 vs S2 means, why radio strength matters, and how to troubleshoot:
+
+→ **[Z-Wave locks with CAP Edge](ZWAVE.md)**
+
+Also in the main CAP repo: [`docs/zwave_locks.md`](../../../../docs/zwave_locks.md).
+
 ## Options (Supervisor UI)
 
 | Option | Default | Meaning |
