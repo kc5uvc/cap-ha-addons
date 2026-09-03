@@ -68,13 +68,15 @@ Commit the updated `cap_edge/rootfs/` (or sync on the HA box before Install).
 
 Command UI: `http://<ha-host>:8080/command/`.
 
-## Z-Wave keypad locks (end-user guide)
+## End-user manuals
 
-How CAP Edge syncs PINs to Z-Wave locks, what S0 vs S2 means, why radio strength matters, and how to troubleshoot:
+- **Complete Home Assistant setup** (Edge install, hide native locks / `lock.cap_*`, link HA users, notification Wizard):  
+  → **[CAP Home + Home Assistant setup guide](HA_SETUP.md)**  
+  Also in the main CAP repo: [`docs/ha_setup_manual.md`](../../../../docs/ha_setup_manual.md)
 
-→ **[Z-Wave locks with CAP Edge](ZWAVE.md)**
-
-Also in the main CAP repo: [`docs/zwave_locks.md`](../../../../docs/zwave_locks.md).
+- **Z-Wave keypad locks** (PIN sync, S0 vs S2, RF, troubleshooting):  
+  → **[Z-Wave locks with CAP Edge](ZWAVE.md)**  
+  Also in the main CAP repo: [`docs/zwave_locks.md`](../../../../docs/zwave_locks.md)
 
 ## Options (Supervisor UI)
 

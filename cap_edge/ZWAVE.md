@@ -224,4 +224,8 @@ Yes. Use each where it fits. Z-Wave is excellent for local keypad + Home Assista
 | Watch Dead / Alive lock alerts | CAP Live Logs (when Edge reports them) |
 | Inspect radio health | Home Assistant → Z-Wave JS UI → node → Statistics / topology |
 
+For the full Home Assistant setup (Edge, `lock.cap_*`, user linking, notification Wizard), see [HA_SETUP.md](HA_SETUP.md).
+
+For the full Home Assistant setup (Edge, `lock.cap_*`, user linking, notification Wizard), see [HA_SETUP.md](HA_SETUP.md).
+
 For install and pairing of the CAP Edge add-on itself, see the main [CAP Edge add-on docs](DOCS.md).
