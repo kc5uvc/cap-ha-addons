@@ -65,7 +65,7 @@ You need:
 - [ ] A CAP customer and a **House** (or home) site set to deployment **CAP Edge** or **CAP Command**  
 - [ ] At least one door you will map (Z-Wave lock, Zigbee lock, or HA garage cover)  
 - [ ] Ability to install Supervisor add-ons (or a Pi for Edge)  
-- [ ] Soft versions that match this guide: Edge **0.7.74+** (Companion ACL), **0.7.76+** (HA user dropdown), CAP Access integration **0.5.1+** (hides native locks safely)
+- [ ] Soft versions that match this guide: Edge **0.7.132+** (auto-installs CAP Access on HAOS), CAP Access integration **0.5.1+** (hides native locks safely), Edge **0.7.74+** Companion ACL / **0.7.76+** HA user dropdown
 
 Optional but recommended:
 
@@ -129,11 +129,26 @@ Edge OTA inside the add-on is off on purpose. Updates come from Supervisor **Che
 
 ## Chapter 4 — Install the CAP Access integration
 
-This is the bridge Home Assistant uses to show CAP doors.
+CAP Access is the Home Assistant bridge that shows CAP doors (`lock.cap_*`, sensors, switches).
 
-### 4.1 Copy the integration (first time)
+### 4.1 On Home Assistant OS (recommended — UI only)
 
-On the HA host:
+CAP Edge **ships CAP Access** and installs it into Home Assistant for you.
+
+1. Install / update / start the **CAP Edge** add-on (Chapter 3).  
+   On first start (and when the integration version changes), Edge copies  
+   `custom_components/cap_access` into your Home Assistant config.  
+2. Open the add-on **Ingress** pairing page — it shows whether CAP Access was installed and if a restart is needed.  
+3. In Home Assistant: **Settings → System → Restart** (required once after a new/updated install).  
+4. **Settings → Devices & Services → Add Integration → CAP Access**
+
+You do **not** need Samba, SSH, or a manual `cp` on HAOS.
+
+> When Supervisor asks to approve access to the Home Assistant configuration folder, allow it — that is how Edge places the integration.
+
+### 4.2 Pi / Docker Edge (manual, first time only)
+
+If Edge runs on a Raspberry Pi or Docker (not the HAOS add-on), copy the integration once:
 
 ```bash
 mkdir -p /config/custom_components
@@ -142,9 +157,7 @@ mkdir -p /config/custom_components
 
 Restart Home Assistant.
 
-> If your installer already ships CAP Access, skip the copy and only restart after upgrades.
-
-### 4.2 Add the integration
+### 4.3 Configure CAP Access
 
 1. **Settings → Devices & Services → Add Integration → CAP Access**  
 2. **Edge base URL** (HAOS): `http://cap-edge:8080`  
@@ -363,7 +376,8 @@ Do not run KeyMaster (or another usercode manager) on the same slots CAP owns.
 1. Install and start **CAP Edge** add-on → copy **Claim code**.  
 2. **Super Admin:** CAP Admin → select customer → **System → Edge nodes → Bind** to House. (Customer logins do not see System.)  
 3. Copy **Edge API token** from Ingress (homeowner or installer).  
-4. Install **CAP Access** → Edge URL + token → HA long-lived token.  
+4. **HAOS:** Edge already installed CAP Access — **Restart Home Assistant**, then Add Integration **CAP Access** → Edge URL + token → HA long-lived token.  
+   (**Pi/Docker Edge:** copy `custom_components/cap_access` first, then restart.)  
 5. **Configure Door** → type Z-Wave/Cover/Zigbee → pick HA entity → Save.  
 6. In HA, confirm devices show **CAP · …** locks (`lock.cap_*`).  
 7. Confirm native mapped locks are hidden.  

@@ -60,7 +60,7 @@ Commit the updated `cap_edge/rootfs/` (or sync on the HA box before Install).
 3. **Settings → Add-ons → Add-on store → CAP Edge → Install → Start**.
 4. Open **Ingress** (or Open Web UI) → pairing page shows the **claim code**.
 5. **Super Admin:** CAP Admin → select customer → System → Edge nodes → **Bind** to the **House** site (deployment tier Edge or Command). Customer logins do not see System or the header customer switcher.
-6. After bind, Ingress reveals **edge_token** → HA **Devices & Services → Add Integration → CAP Access**:
+6. After bind, Ingress reveals **edge_token**. CAP Edge **0.7.132+** also installs **CAP Access** into `custom_components` automatically — **Restart Home Assistant**, then HA **Devices & Services → Add Integration → CAP Access**:
    - Edge URL: `http://cap-edge:8080` (HAOS) or `http://<ha-lan-ip>:8080`
    - Paste token → continue → paste HA **long-lived access token** (existing Config Flow).
 7. Map House doors in CAP Configure Door (locks / covers / contacts).

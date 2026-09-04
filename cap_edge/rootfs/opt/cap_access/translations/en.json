@@ -1,0 +1,59 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "CAP Access (Edge)",
+        "description": "Connect to your CAP Edge agent. HAOS add-on: http://cap-edge:8080 and the token from add-on Ingress (pairing page). Pi: http://<pi-ip>:8080 and edge_token from pairing or state.json.",
+        "data": {
+          "base_url": "Edge base URL",
+          "token": "Edge API token",
+          "verify_tls": "Verify TLS certificates"
+        }
+      },
+      "ha_events": {
+        "title": "Door alerts into Home Assistant",
+        "description": "Paste a Home Assistant long-lived access token so CAP Edge can fire `cap_access` events (for your notify automations). The token is stored on the Edge, not in this integration. Uncheck Enable to skip for now — you can add it later under Configure.",
+        "data": {
+          "ha_enabled": "Enable CAP → HA events",
+          "ha_emit_events": "Emit access events",
+          "ha_base_url": "Home Assistant URL (as Edge sees it)",
+          "ha_token": "Home Assistant long-lived access token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach CAP Edge",
+      "invalid_auth": "Invalid Edge token",
+      "unknown": "Unexpected error",
+      "ha_token_required": "Paste a Home Assistant long-lived access token (or disable events)",
+      "ha_url_required": "Enter the Home Assistant URL Edge should call",
+      "ha_unreachable": "Edge could not reach Home Assistant with that URL/token — check the values"
+    },
+    "abort": {
+      "already_configured": "This CAP Edge site is already configured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "CAP → Home Assistant events",
+        "description": "Paste a Home Assistant long-lived access token. It is stored on CAP Edge so Edge can fire `cap_access` events. Create a token under your HA profile → Security. Leave the token field blank to keep the existing Edge token.",
+        "data": {
+          "ha_enabled": "Enable CAP → HA events",
+          "ha_emit_events": "Emit access events",
+          "ha_base_url": "Home Assistant URL (as Edge sees it)",
+          "ha_token": "Home Assistant long-lived access token",
+          "ha_clear_token": "Clear stored HA token on Edge"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach CAP Edge",
+      "invalid_auth": "Invalid Edge token",
+      "unknown": "Unexpected error",
+      "ha_token_required": "Paste a Home Assistant long-lived access token (or disable events)",
+      "ha_url_required": "Enter the Home Assistant URL Edge should call",
+      "ha_unreachable": "Edge could not reach Home Assistant with that URL/token — check the values"
+    }
+  }
+}

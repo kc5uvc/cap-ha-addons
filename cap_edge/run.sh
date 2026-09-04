@@ -127,6 +127,13 @@ if [[ -n "${EDGE_REPORTED_HOST:-}" ]]; then
   bashio::log.info "Reported LAN host override: ${EDGE_REPORTED_HOST}"
 fi
 
+# Ship CAP Access into HA custom_components (HAOS map: homeassistant_config).
+if [[ -f /opt/install_cap_access.py ]]; then
+  python3 /opt/install_cap_access.py || bashio::log.warning "CAP Access install helper exited non-zero"
+else
+  bashio::log.warning "CAP Access installer missing (/opt/install_cap_access.py)"
+fi
+
 cd /app
 exec python3 -m edge.agent \
   --api-base "${CAP_API_BASE}" \

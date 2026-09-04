@@ -1,0 +1,11 @@
+{
+  "domain": "cap_access",
+  "name": "CAP Access",
+  "codeowners": ["@cloudaccesspro"],
+  "config_flow": true,
+  "documentation": "https://github.com/cloudaccesspro/access-control/tree/master/integrations/homeassistant",
+  "iot_class": "local_push",
+  "version": "0.5.3",
+  "after_dependencies": ["logbook"],
+  "requirements": []
+}

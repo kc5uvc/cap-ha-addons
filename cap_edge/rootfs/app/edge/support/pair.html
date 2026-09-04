@@ -148,6 +148,15 @@
       </p>
     </div>
 
+    <div class="card" id="capAccessCard">
+      <div class="label">CAP Access integration</div>
+      <div id="capAccessBadge" class="badge muted">Checking…</div>
+      <p class="note" id="capAccessNote" style="margin-top:0.65rem;">
+        On HAOS, CAP Edge installs <code>custom_components/cap_access</code> automatically.
+      </p>
+      <ul class="hints" id="capAccessSteps"></ul>
+    </div>
+
     <div class="card">
       <div class="label">Edge URL for CAP Access</div>
       <ul class="hints" id="urlHints"></ul>
@@ -231,6 +240,57 @@
           li.innerHTML = "<code>" + u + "</code>";
           ul.appendChild(li);
         });
+
+        const ca = data.cap_access || {};
+        const caBadge = document.getElementById("capAccessBadge");
+        const caNote = document.getElementById("capAccessNote");
+        const caSteps = document.getElementById("capAccessSteps");
+        caSteps.innerHTML = "";
+        if (ca.installed) {
+          const ver = ca.version ? (" v" + ca.version) : "";
+          if (ca.restart_required) {
+            caBadge.textContent = "Installed" + ver + " — restart HA";
+            caBadge.className = "badge warn";
+            caNote.textContent =
+              ca.message ||
+              "CAP Access files are in custom_components. Restart Home Assistant, then add the integration.";
+            [
+              "Settings → System → Restart Home Assistant",
+              "Settings → Devices & Services → Add Integration → CAP Access",
+              "Edge URL http://cap-edge:8080 + token from this page",
+            ].forEach((t) => {
+              const li = document.createElement("li");
+              li.textContent = t;
+              caSteps.appendChild(li);
+            });
+          } else {
+            caBadge.textContent = "Ready" + ver;
+            caBadge.className = "badge ok";
+            caNote.textContent =
+              ca.message ||
+              "CAP Access is installed. Add or configure the integration in Home Assistant.";
+            [
+              "Settings → Devices & Services → Add Integration → CAP Access (if not already added)",
+              "Edge URL http://cap-edge:8080 + token from this page",
+            ].forEach((t) => {
+              const li = document.createElement("li");
+              li.textContent = t;
+              caSteps.appendChild(li);
+            });
+          }
+        } else if (ca.available === false) {
+          caBadge.textContent = "Manual install (non-HAOS)";
+          caBadge.className = "badge muted";
+          caNote.textContent =
+            ca.message ||
+            "This Edge build does not auto-install CAP Access. Copy custom_components/cap_access from the CAP repo, then restart HA.";
+        } else {
+          caBadge.textContent = "Not installed";
+          caBadge.className = "badge warn";
+          caNote.textContent =
+            ca.message ||
+            "Waiting for CAP Edge to install CAP Access into Home Assistant config.";
+        }
       } catch (e) {
         err.hidden = false;
         err.textContent = "Could not load pairing status: " + (e && e.message ? e.message : e);

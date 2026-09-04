@@ -1,6 +1,8 @@
 """Pairing / status helpers for HAOS Ingress and /support/pair."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from edge.ha.config import load_ha_config
@@ -13,6 +15,32 @@ def _token_hint(token: Optional[str]) -> str:
     if len(tok) <= 10:
         return "••••"
     return f"{tok[:4]}…{tok[-4:]}"
+
+
+def _cap_access_install_status(data_dir) -> Dict[str, Any]:
+    """Status written by add-on /opt/install_cap_access.py (HAOS only)."""
+    try:
+        path = Path(data_dir) / "cap_access_install.json"
+        if not path.is_file():
+            return {
+                "ok": False,
+                "installed": False,
+                "available": False,
+                "message": "CAP Access install status not available (Pi/Docker Edge does not auto-install).",
+            }
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"ok": False, "installed": False, "available": False, "error": "bad_status"}
+        data.setdefault("available", True)
+        return data
+    except Exception as exc:
+        return {
+            "ok": False,
+            "installed": False,
+            "available": False,
+            "error": "status_read_failed",
+            "message": str(exc),
+        }
 
 
 def build_pair_status(
@@ -50,6 +78,7 @@ def build_pair_status(
             "ready_for_events": cfg.ready_for_events(),
             "base_url": (cfg.base_url or "").rstrip("/") or None,
         },
+        "cap_access": _cap_access_install_status(state.data_dir),
         "edge_url_hints": [
             "http://cap-edge:8080",
             f"http://127.0.0.1:{int(listen_port)}",
